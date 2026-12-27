@@ -1,0 +1,136 @@
+#include "session.hpp"
+
+#include <cstdlib>
+#include <gst/gst.h>
+#include <iostream>
+#include <thread>
+
+using namespace doorbell;
+using namespace std::chrono_literals;
+
+namespace {
+void expect(bool ok, const char *msg) {
+    if (!ok)
+        throw std::runtime_error(msg);
+}
+
+template <class Operation> void rejected(Operation op) {
+    try {
+        op();
+    } catch (const std::exception &) {
+        return;
+    }
+    throw std::runtime_error("不正な入力が受理されました");
+}
+
+void config() {
+    unsetenv("DOORBELL_INPUT");
+    rejected([] { MediaConfig::from_environment(); });
+    setenv("DOORBELL_INPUT", "mjpeg", 1);
+    setenv("DOORBELL_ENCODER", "x264", 1);
+    setenv("DOORBELL_CAMERA", "/dev/video0", 1);
+    setenv("DOORBELL_MIC", "/dev/snd/by-id/test-front", 1);
+    rejected([] { MediaConfig::from_environment(); });
+    setenv("DOORBELL_CAMERA", "/dev/v4l/by-id/test-camera", 1);
+    auto cfg = MediaConfig::from_environment();
+    expect(cfg.input == Input::Mjpeg && cfg.encoder == Encoder::Software, "変換設定が一致しません");
+    setenv("DOORBELL_MIC", "/dev/snd/by-path/test-usb-port", 1);
+    expect(MediaConfig::from_environment().microphone.ends_with("test-usb-port"), "ポート指定を受理しません");
+    for (auto *mic : {"default", "hw:0", "hw:CARD=1,DEV=0", "hw:CARD=Front,DEV=0", "/dev/snd/controlC0",
+                      "/dev/snd/by-id/../controlC2", "hw:CARD=Test,DEV=0 ! fakesink"}) {
+        setenv("DOORBELL_MIC", mic, 1);
+        rejected([] { MediaConfig::from_environment(); });
+    }
+    setenv("DOORBELL_INPUT", "test", 1);
+    auto test = MediaConfig::from_environment();
+    expect(test.camera.empty() && test.microphone.empty(), "合成入力に実機が設定されています");
+}
+
+void queue() {
+    Feed feed;
+    auto key = std::make_shared<Packet>(Packet{Kind::Video, true, 1, 1, {1}});
+    auto delta = std::make_shared<Packet>(Packet{Kind::Video, false, 2, 1, {2}});
+    auto audio = std::make_shared<Packet>(Packet{Kind::Audio, false, 3, 1, {3}});
+    feed.push(delta);
+    feed.push(audio);
+    expect(feed.next({}) == audio, "参加時に差分映像を配信しました");
+    feed.push(key);
+    feed.push(delta);
+    expect(feed.next({}) == key && feed.next({}) == delta, "映像順序が不正です");
+    feed.request_key = false;
+    for (int i = 0; i < 33; ++i)
+        feed.push(delta);
+    feed.push(audio);
+    expect(feed.next({}) == audio && feed.request_key, "過負荷時にキーフレームを要求しません");
+    feed.push(key);
+    feed.reset();
+    feed.push(delta);
+    feed.push(audio);
+    expect(feed.next({}) == audio, "再接続時に古い映像を配信しました");
+    std::stop_source stop;
+    stop.request_stop();
+    expect(!feed.next(stop.get_token()), "送信待ちをキャンセルできません");
+}
+
+void media() {
+    auto cfg = MediaConfig::from_environment();
+    Capture video(cfg, Kind::Video), audio(cfg, Kind::Audio);
+    int frames = 0, sound = 0, keys = 0;
+    std::uint64_t last_video = 0, last_audio = 0;
+    auto deadline = Clock::now() + 6s;
+    while (Clock::now() < deadline && (frames < 20 || sound < 50)) {
+        if (auto p = video.read()) {
+            expect(p->timestamp > last_video && p->duration > 0, "映像の時刻が不正です");
+            expect(p->bytes.size() > 4 && p->bytes[0] == 0 && p->bytes[1] == 0 &&
+                       (p->bytes[2] == 1 || (p->bytes[2] == 0 && p->bytes[3] == 1)),
+                   "Annex B形式ではありません");
+            last_video = p->timestamp;
+            keys += p->key;
+            if (++frames == 8)
+                video.request_keyframe();
+        }
+        if (auto p = audio.read()) {
+            expect(p->timestamp > last_audio && !p->key && !p->bytes.empty(), "音声フレームが不正です");
+            if (++sound >= 3)
+                expect(p->duration == 200000, "Opusが20ms単位ではありません");
+            last_audio = p->timestamp;
+        }
+        std::this_thread::sleep_for(3ms);
+    }
+    expect(frames >= 20 && sound >= 50 && keys >= 2, "映像、音声またはキーフレームが不足しています");
+}
+
+void signaling() {
+    bool sent = false;
+    Master master(MediaConfig::from_environment(), [&](Signal) { sent = true; });
+    RtcConfiguration rtc{};
+    rtc.iceTransportPolicy = ICE_TRANSPORT_POLICY_ALL;
+    rejected([&] { master.receive({SignalType::Offer, "viewer", "{}"}, &rtc); });
+    rejected([&] { master.receive({SignalType::Candidate, "", "{}"}); });
+    rejected([&] {
+        master.receive({SignalType::Offer, "viewer", std::string(MAX_SIGNALING_MESSAGE_LEN + 1, 'x')}, &rtc);
+    });
+    master.receive({SignalType::Candidate, "viewer", "{}"});
+    master.tick();
+    expect(!master.streaming() && !sent, "接続前に撮影を開始しました");
+}
+}
+
+int main() {
+    try {
+        gst_init(nullptr, nullptr);
+        setenv("AWS_KVS_LOG_LEVEL", "1", 1);
+        setenv("DEBUG_LOG_SDP", "1", 1);
+        Runtime runtime;
+        expect(!std::getenv("AWS_KVS_LOG_LEVEL") && !std::getenv("DEBUG_LOG_SDP"), "詳細ログが有効です");
+        config();
+        queue();
+        media();
+        signaling();
+        std::cout << "入力分離、映像、音声、接続前の待機を確認しました\n";
+        return 0;
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
