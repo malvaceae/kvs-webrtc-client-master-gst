@@ -72,6 +72,54 @@ openssl req -new -newkey rsa:2048 -noenc -subj '/CN=kvs-webrtc-client-master-gst
 
 環境変数を設定後、`"$build/kvs-webrtc-client-master-gst"` を実行します。終了はSIGINTまたはSIGTERMです。プロセスは [AWS IoT認証情報プロバイダー](https://docs.aws.amazon.com/iot/latest/developerguide/authorizing-direct-aws.html) から一時認証情報を取得します。
 
+## Raspberry Pi OSで合成入力を常駐させる
+
+[systemdユニット](kvs-webrtc-client-master-gst.service) は専用ユーザーで動作し、USBカメラやマイクにアクセスできない設定です。起動するとKVSで視聴要求を待ちます。最初の接続後に白い球が動く映像と517Hzの試験音を生成し、最後の視聴者の離脱後に生成を止めます。
+
+### 初回の配置
+
+Pi上で[ビルドと試験](#wsl2でビルドと試験)の手順を実行し、同じシェルで次を実行します。`runtime` には配信用の実行ファイルとSDKの共有ライブラリが入ります。GStreamerとOSのライブラリは引き続き必要です。
+
+```bash
+name=kvs-webrtc-client-master-gst
+stage=$(mktemp -d)
+(umask 022; cmake --install "$build" --prefix "$stage" --component runtime)
+sudo useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$name"
+sudo install -d -m 0755 "/opt/$name"
+sudo cp -a --no-preserve=ownership "$stage/bin" "$stage/lib" "/opt/$name/"
+sudo install -d -m 0700 "/etc/$name"
+sudo install -m 0644 "$name.service" /etc/systemd/system/
+```
+
+[AWSに接続する場合](#awsに接続する場合)に従って端末で鍵とCSRを作成し、対応する証明書を発行します。`/etc/kvs-webrtc-client-master-gst/` に秘密鍵を `device.key`、証明書を `device.crt`、接続設定を `connection.env` として置きます。3ファイルともroot所有のモード600にします。systemdが実行中のサービス専用の領域に鍵と証明書を渡します。サーバー検証用の `/etc/ssl/certs/Amazon_Root_CA_1.pem` が読めることも確認します。
+
+`connection.env` の例です。接続先、Thing名、ロールエイリアス、チャネル名は配信先に合わせて変更してください。
+
+```ini
+KVS_MASTER_INPUT=test
+AWS_DEFAULT_REGION=ap-northeast-1
+AWS_IOT_CORE_CREDENTIAL_ENDPOINT=example.credentials.iot.ap-northeast-1.amazonaws.com
+AWS_IOT_CORE_THING_NAME=sample-camera
+AWS_IOT_CORE_ROLE_ALIAS=sample-master
+KVS_CHANNEL_NAME=sample-channel
+```
+
+### 起動と確認
+
+同じチャネルで動作中のMasterを停止してから起動します。
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now kvs-webrtc-client-master-gst.service
+systemctl is-enabled kvs-webrtc-client-master-gst.service
+systemctl is-active kvs-webrtc-client-master-gst.service
+sudo journalctl -u kvs-webrtc-client-master-gst.service -b -n 20
+```
+
+ログに「視聴要求を待っています」が出てから、Viewerで映像と音声を確認します。全員が視聴を終了すると「配信停止」が出ます。異常終了時は15秒後に再起動します。設定や証明書の変更後は `sudo systemctl restart kvs-webrtc-client-master-gst.service`、自動起動を解除して停止する場合は `sudo systemctl disable --now kvs-webrtc-client-master-gst.service` を実行します。
+
+USB入力に切り替えるときは、下記の機器の確認と入力設定に加え、systemdのドロップインで `PrivateDevices=yes` によるデバイスの隔離を解除し、サービスに映像・音声デバイスの利用権限を付与します。
+
 ## PiとUSB機器の設定
 
 以下は実機で確認する項目です。`v4l2-ctl` と `arecord` はそれぞれ `v4l-utils` と `alsa-utils` に含まれます。

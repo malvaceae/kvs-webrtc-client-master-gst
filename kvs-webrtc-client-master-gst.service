@@ -1,0 +1,36 @@
+[Unit]
+Description=KVS WebRTC GStreamer master
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=kvs-webrtc-client-master-gst
+Group=kvs-webrtc-client-master-gst
+EnvironmentFile=/etc/kvs-webrtc-client-master-gst/connection.env
+LoadCredential=device.crt:/etc/kvs-webrtc-client-master-gst/device.crt
+LoadCredential=device.key:/etc/kvs-webrtc-client-master-gst/device.key
+Environment=AWS_IOT_CORE_CERT=%d/device.crt
+Environment=AWS_IOT_CORE_PRIVATE_KEY=%d/device.key
+Environment=AWS_KVS_CACERT_PATH=/etc/ssl/certs/Amazon_Root_CA_1.pem
+RuntimeDirectory=kvs-webrtc-client-master-gst
+RuntimeDirectoryMode=0700
+Environment=XDG_CACHE_HOME=%t/kvs-webrtc-client-master-gst
+ExecStart=/opt/kvs-webrtc-client-master-gst/bin/kvs-webrtc-client-master-gst
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=30s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -49,6 +49,19 @@ target_link_libraries(kvs_master_core PUBLIC PkgConfig::GST PkgConfig::LWS Threa
 
 add_executable(${PROJECT_NAME} src/main.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE kvs_master_core)
+
+set_target_properties(${PROJECT_NAME} PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+set_target_properties(kvsWebrtcClient kvsWebrtcSignalingClient PROPERTIES INSTALL_RPATH "$ORIGIN")
+install(TARGETS ${PROJECT_NAME} kvsWebrtcClient kvsWebrtcSignalingClient
+    RUNTIME_DEPENDENCY_SET kvs_runtime
+    RUNTIME DESTINATION bin COMPONENT runtime
+    LIBRARY DESTINATION lib COMPONENT runtime)
+# SDKが別ビルドで用意する共有ライブラリだけを同梱し、OSのライブラリは配布しない。
+install(RUNTIME_DEPENDENCY_SET kvs_runtime
+    PRE_INCLUDE_REGEXES "^libkvsCommonLws[.]so"
+    PRE_EXCLUDE_REGEXES ".*"
+    LIBRARY DESTINATION lib COMPONENT runtime)
+
 if(BUILD_TESTING)
     add_executable(${PROJECT_NAME}-tests tests/core.cpp)
     target_link_libraries(${PROJECT_NAME}-tests PRIVATE kvs_master_core)
