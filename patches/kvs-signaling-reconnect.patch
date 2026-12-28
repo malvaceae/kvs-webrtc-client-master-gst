@@ -1,0 +1,144 @@
+diff --git a/src/source/Signaling/LwsApiCalls.c b/src/source/Signaling/LwsApiCalls.c
+--- a/src/source/Signaling/LwsApiCalls.c
++++ b/src/source/Signaling/LwsApiCalls.c
+@@ -291,2 +291,9 @@
+
++static VOID notifySendWaiters(PSignalingClient pSignalingClient)
++{
++    MUTEX_LOCK(pSignalingClient->sendLock);
++    CVAR_BROADCAST(pSignalingClient->sendCvar);
++    MUTEX_UNLOCK(pSignalingClient->sendLock);
++}
++
+ INT32 lwsWssCallbackRoutine(PVOID wsi, INT32 reason, PVOID user, PVOID pDataIn, size_t dataSize)
+@@ -302,2 +309,3 @@
+     SIZE_T offset, bufferSize;
++    SERVICE_CALL_RESULT closeResult;
+     BOOL connected, locked = FALSE;
+@@ -358,3 +366,3 @@
+             CVAR_BROADCAST(pSignalingClient->receiveCvar);
+-            CVAR_BROADCAST(pSignalingClient->sendCvar);
++            notifySendWaiters(pSignalingClient);
+             ATOMIC_STORE(&pSignalingClient->messageResult, (SIZE_T) SERVICE_CALL_UNKNOWN);
+@@ -379,2 +387,3 @@
+             DLOGD("Connection established");
++            pLwsCallInfo->callInfo.callResult = SERVICE_CALL_UNKNOWN;
+
+@@ -396,2 +405,3 @@
+             DLOGD("Client WSS closed");
++            closeResult = pLwsCallInfo->callInfo.callResult;
+
+@@ -401,3 +411,3 @@
+             CVAR_BROADCAST(pSignalingClient->receiveCvar);
+-            CVAR_BROADCAST(pSignalingClient->sendCvar);
++            notifySendWaiters(pSignalingClient);
+             ATOMIC_STORE(&pSignalingClient->messageResult, (SIZE_T) SERVICE_CALL_UNKNOWN);
+@@ -406,4 +416,3 @@
+                 !ATOMIC_LOAD_BOOL(&pSignalingClient->shutdown)) {
+-                // Set the result failed
+-                ATOMIC_STORE(&pSignalingClient->result, (SIZE_T) SERVICE_CALL_UNKNOWN);
++                ATOMIC_STORE(&pSignalingClient->result, (SIZE_T) closeResult);
+
+@@ -472,2 +481,6 @@
+                                              pLwsCallInfo->receiveBufferSize / SIZEOF(CHAR)));
++                if (pLwsCallInfo->callInfo.callResult != SERVICE_CALL_UNKNOWN) {
++                    retValue = -1;
++                    break;
++                }
+             }
+@@ -508,3 +521,3 @@
+                 ATOMIC_STORE(&pLwsCallInfo->sendBufferSize, 0);
+-                CVAR_BROADCAST(pLwsCallInfo->pSignalingClient->sendCvar);
++                notifySendWaiters(pSignalingClient);
+             } else {
+@@ -1497,3 +1510,5 @@
+     // Store the info
++    MUTEX_LOCK(pSignalingClient->lwsSerializerLock);
+     pSignalingClient->pOngoingCallInfo = pLwsCallInfo;
++    MUTEX_UNLOCK(pSignalingClient->lwsSerializerLock);
+
+@@ -1796,2 +1811,3 @@
+     if (pSignalingClient != NULL) {
++        MUTEX_LOCK(pSignalingClient->lwsSerializerLock);
+         if (pSignalingClient->pOngoingCallInfo != NULL) {
+@@ -1799,2 +1815,3 @@
+         }
++        MUTEX_UNLOCK(pSignalingClient->lwsSerializerLock);
+
+@@ -1878,3 +1895,3 @@
+     UINT32 size, writtenSize, correlationLen, iceCount, uriCount, urisLen, iceConfigLen;
+-    BOOL awaitForResponse;
++    BOOL awaitForResponse, locked = FALSE;
+     PCHAR pMessageType;
+@@ -1885,3 +1902,6 @@
+
+-    CHK(pSignalingClient != NULL && pSignalingClient->pOngoingCallInfo != NULL, STATUS_NULL_ARG);
++    CHK(pSignalingClient != NULL, STATUS_NULL_ARG);
++    MUTEX_LOCK(pSignalingClient->lwsSerializerLock);
++    locked = TRUE;
++    CHK(ATOMIC_LOAD_BOOL(&pSignalingClient->connected) && pSignalingClient->pOngoingCallInfo != NULL, STATUS_SIGNALING_MESSAGE_DELIVERY_FAILED);
+
+@@ -1997,2 +2017,5 @@
+ CleanUp:
++    if (locked) {
++        MUTEX_UNLOCK(pSignalingClient->lwsSerializerLock);
++    }
+     CHK_LOG_ERR(retStatus);
+@@ -2030,3 +2053,3 @@
+
+-        if (offset != size && result == SERVICE_CALL_RESULT_NOT_SET) {
++        if (offset != size && result == SERVICE_CALL_RESULT_NOT_SET && ATOMIC_LOAD_BOOL(&pSignalingClient->connected)) {
+             CHK_STATUS(CVAR_WAIT(pSignalingClient->sendCvar, pSignalingClient->sendLock, SIGNALING_SEND_TIMEOUT));
+@@ -2039,2 +2062,3 @@
+     sendLocked = FALSE;
++    CHK(offset == size, STATUS_SIGNALING_MESSAGE_DELIVERY_FAILED);
+
+@@ -2225,28 +2249,9 @@
+         case SIGNALING_MESSAGE_TYPE_GO_AWAY:
+-            // Move the describe state
+-            CHK_STATUS(terminateConnectionWithStatus(pSignalingClient, SERVICE_CALL_RESULT_SIGNALING_GO_AWAY));
+-
+-            // Delete the message wrapper and exit
++        case SIGNALING_MESSAGE_TYPE_RECONNECT_ICE_SERVER:
++            CHK(pSignalingClient->pOngoingCallInfo != NULL, STATUS_INVALID_OPERATION);
++            pSignalingClient->pOngoingCallInfo->callInfo.callResult =
++                pSignalingMessageWrapper->receivedSignalingMessage.signalingMessage.messageType == SIGNALING_MESSAGE_TYPE_GO_AWAY
++                ? SERVICE_CALL_RESULT_SIGNALING_GO_AWAY
++                : SERVICE_CALL_RESULT_SIGNALING_RECONNECT_ICE;
+             SAFE_MEMFREE(pSignalingMessageWrapper);
+-
+-            // Iterate the state machinery
+-            CHK_STATUS(signalingStateMachineIterator(pSignalingClient, SIGNALING_GET_CURRENT_TIME(pSignalingClient) + SIGNALING_CONNECT_STATE_TIMEOUT,
+-                                                     pSignalingClient->mediaStorageConfig.storageStatus ? SIGNALING_STATE_JOIN_SESSION_CONNECTED
+-                                                                                                        : SIGNALING_STATE_CONNECTED));
+-
+-            CHK(FALSE, retStatus);
+-            break;
+-
+-        case SIGNALING_MESSAGE_TYPE_RECONNECT_ICE_SERVER:
+-            // Move to get ice config state
+-            CHK_STATUS(terminateConnectionWithStatus(pSignalingClient, SERVICE_CALL_RESULT_SIGNALING_RECONNECT_ICE));
+-
+-            // Delete the message wrapper and exit
+-            SAFE_MEMFREE(pSignalingMessageWrapper);
+-
+-            // Iterate the state machinery
+-            CHK_STATUS(signalingStateMachineIterator(pSignalingClient, SIGNALING_GET_CURRENT_TIME(pSignalingClient) + SIGNALING_CONNECT_STATE_TIMEOUT,
+-                                                     pSignalingClient->mediaStorageConfig.storageStatus ? SIGNALING_STATE_JOIN_SESSION_CONNECTED
+-                                                                                                        : SIGNALING_STATE_CONNECTED));
+-
+             CHK(FALSE, retStatus);
+@@ -2318,3 +2323,3 @@
+     CVAR_BROADCAST(pSignalingClient->receiveCvar);
+-    CVAR_BROADCAST(pSignalingClient->sendCvar);
++    notifySendWaiters(pSignalingClient);
+     CVAR_BROADCAST(pSignalingClient->jssWaitCvar);
+@@ -2323,6 +2328,8 @@
+
++    MUTEX_LOCK(pSignalingClient->lwsSerializerLock);
+     if (pSignalingClient->pOngoingCallInfo != NULL) {
+         ATOMIC_STORE_BOOL(&pSignalingClient->pOngoingCallInfo->cancelService, TRUE);
+     }
++    MUTEX_UNLOCK(pSignalingClient->lwsSerializerLock);
+
+     // Wake up the service event loop for all of the protocols

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <iostream>
 #include <regex>
+#include <span>
 #include <stdexcept>
 #include <sys/stat.h>
 #include <utility>
@@ -14,6 +15,24 @@
 namespace kvs_master {
 using namespace std::chrono_literals;
 namespace {
+std::size_t start_code_size(std::span<const std::uint8_t> data) {
+    if (data.size() < 4 || data[0] != 0 || data[1] != 0)
+        return 0;
+    if (data[2] == 1)
+        return 3;
+    return data.size() >= 5 && data[2] == 0 && data[3] == 1 ? 4 : 0;
+}
+
+std::size_t leading_aud_size(GstBuffer *buffer) {
+    // 先頭にAUDがあるとAndroidエミュレータで解像度を誤る。フレーム境界はRTPで伝わる。
+    std::uint8_t head[11]; // 開始コード2個 (各最大4バイト)、AUDの2バイト、次のNALヘッダー
+    const std::span data(head, gst_buffer_extract(buffer, 0, head, sizeof head));
+    const auto pos = start_code_size(data);
+    if (!pos || data.size() < pos + 2 || data[pos] != 0x09 || (data[pos + 1] & 0x1f) != 0x10)
+        return 0;
+    return start_code_size(data.subspan(pos + 2)) ? pos + 2 : 0;
+}
+
 std::string pipeline(const MediaConfig &cfg, Kind kind) {
     const bool test = cfg.input == Input::Test;
     std::string steps;
@@ -175,8 +194,10 @@ SharedPacket Capture::read() {
                             : kind_ == Kind::Video               ? GST_SECOND / 15
                                                                  : 20 * GST_MSECOND) /
                            100;
-        packet->bytes.resize(size);
-        if (gst_buffer_extract(buffer, 0, packet->bytes.data(), size) != size)
+        const auto offset = kind_ == Kind::Video ? leading_aud_size(buffer) : 0;
+        const auto payload = size - offset;
+        packet->bytes.resize(payload);
+        if (gst_buffer_extract(buffer, offset, packet->bytes.data(), payload) != payload)
             throw std::runtime_error("フレームの取り出しに失敗しました");
         last_ = now;
         failures_ = 0;

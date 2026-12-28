@@ -6,16 +6,24 @@ USBカメラとマイクからH.264映像とOpus音声をWebRTCのViewerに配�
 
 - 最初の視聴者の接続後に入力を開き、最後の視聴者が切断されて約1秒で解放します。接続の消失を検出する時間は別途かかります。
 - 入力は視聴者間で共有し、接続と送信待ちは視聴者ごとに管理します。シグナリングの再接続中も既存のメディア送信を継続します。
+- AndroidエミュレータのChromeで解像度を誤認して映像が緑色になるため、H.264の各フレームの先頭にある区切り情報 (AUD) を送信前に除きます。復号に必要なSPSとPPSは保持します。
 - 音声入力には指定したマイクを1台だけ使います。映像と音声は録画・保存しません。
 
 ## WSL2でビルドと試験
 
 Ubuntuのシェルでこのリポジトリのルートに移動して実行します。C++20、CMake 3.24以上、GStreamer 1.20以上が必要です。SDKとその一部の依存ライブラリを初回のCMake構成時に取得します。
 
+SDKのv1.20.2にはCMakeで次の修正を適用します。SDKの更新時は、それぞれ引き続き必要か確認してください。
+
+1. [送信時の待機解除](patches/kvs-signaling-wakeup.patch)。ICE設定の更新後に次の通信まで応答を送れない場合があるため、別スレッドから [libwebsocketsの待機を解除](https://libwebsockets.org/lws-api-doc-v4.3-stable/html/group__service.html) し、イベントループ側で書き込みを要求します。
+2. [切断と再接続の処理](patches/kvs-signaling-reconnect.patch)。[KVSからの切断通知](https://docs.aws.amazon.com/kinesisvideostreams-webrtc-dg/latest/devguide/Disconnect.html) を受けたスレッドが自分自身の終了を待たないよう、接続を閉じてSDKの再接続スレッドに処理を引き継ぎます。送信中のバッファは処理が終わるまで解放せず、未送信のまま切断した場合は送信失敗を返します。
+
+`FETCHCONTENT_SOURCE_DIR_KVS` で取得済みのSDKを指定するときは、あらかじめSDKのルートで `patch -p1` を使って上記の順に両方の修正を適用してください。CMakeは外部のソースを変更せず、修正がなければビルド前に停止します。
+
 ```bash
 sudo apt-get update
 sudo apt-get install --no-install-recommends \
-  build-essential cmake pkg-config m4 git ca-certificates \
+  build-essential cmake pkg-config m4 git patch ca-certificates \
   libssl-dev libcurl4-openssl-dev libwebsockets-dev libsrtp2-dev libusrsctp-dev libcap-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
@@ -29,6 +37,8 @@ clang-format --dry-run --Werror src/*.cpp src/*.hpp tests/*.cpp
 ```
 
 `kvs-webrtc-client-master-gst-tests` は合成入力、送信待ち、設定の拒否、接続前の待機を検査します。
+
+`signaling-wakeup` はローカルのソケットで送信時の待機解除を検査し、`GO_AWAY` と `RECONNECT_ICE_SERVER` の処理が受信スレッドを止めないことを確認します。このテストに限り、修正対象のSDK内部の関数を呼びます。
 
 `kvs-webrtc-client-master-gst-loopback` はAWSに接続せず、合成映像と試験音をWebRTCで配信する試験用プロセスです。試験プログラムからパイプ経由で起動し、シグナリングに標準入出力を使います。接続情報を含むため、端末やログに出力しないでください。
 

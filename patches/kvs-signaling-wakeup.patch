@@ -1,0 +1,16 @@
+diff --git a/src/source/Signaling/LwsApiCalls.c b/src/source/Signaling/LwsApiCalls.c
+--- a/src/source/Signaling/LwsApiCalls.c
++++ b/src/source/Signaling/LwsApiCalls.c
+@@ -308,4 +308,7 @@
+     switch (reason) {
++        case LWS_CALLBACK_EVENT_WAIT_CANCELLED:
++            lws_callback_on_writable_all_protocol(lws_get_context(wsi), lws_get_protocol(wsi));
++            return 0;
+         case LWS_CALLBACK_CLIENT_CONNECTION_ERROR:
+         case LWS_CALLBACK_CLIENT_ESTABLISHED:
+         case LWS_CALLBACK_CLIENT_CLOSED:
+@@ -2477,3 +2480,3 @@
+     if (pSignalingClient->currentWsi[protocolIndex] != NULL) {
+-        lws_callback_on_writable(pSignalingClient->currentWsi[protocolIndex]);
++        lws_cancel_service(pSignalingClient->pWebsocketContext);
+     }

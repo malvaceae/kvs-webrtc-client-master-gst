@@ -75,6 +75,31 @@ void queue() {
     expect(!feed.next(stop.get_token()), "送信待ちをキャンセルできません");
 }
 
+void check_video(const Packet &frame) {
+    const auto &data = frame.bytes;
+    expect(data.size() > 4 && data[0] == 0 && data[1] == 0 &&
+               (data[2] == 1 || (data[2] == 0 && data[3] == 1)),
+           "Annex B形式ではありません");
+    const auto first = data[data[2] == 1 ? 3 : 4] & 0x1f;
+    expect(first != 9, "映像の先頭にAUDが残っています");
+    if (!frame.key)
+        return;
+    expect(first == 7, "合成映像のキーフレームがSPSで始まりません");
+    bool pps = false;
+    for (std::size_t i = 3; i < data.size(); ++i) {
+        if (data[i - 3] != 0 || data[i - 2] != 0 || data[i - 1] != 1)
+            continue;
+        const auto type = data[i] & 0x1f;
+        if (type == 8)
+            pps = true;
+        if (type == 5) {
+            expect(pps, "IDRの前にPPSがありません");
+            return;
+        }
+    }
+    throw std::runtime_error("キーフレームにIDRがありません");
+}
+
 void media() {
     auto cfg = MediaConfig::from_environment();
     Capture video(cfg, Kind::Video), audio(cfg, Kind::Audio);
@@ -84,9 +109,7 @@ void media() {
     while (Clock::now() < deadline && (frames < 20 || sound < 50)) {
         if (auto p = video.read()) {
             expect(p->timestamp > last_video && p->duration > 0, "映像の時刻が不正です");
-            expect(p->bytes.size() > 4 && p->bytes[0] == 0 && p->bytes[1] == 0 &&
-                       (p->bytes[2] == 1 || (p->bytes[2] == 0 && p->bytes[3] == 1)),
-                   "Annex B形式ではありません");
+            check_video(*p);
             last_video = p->timestamp;
             keys += p->key;
             if (++frames == 8)

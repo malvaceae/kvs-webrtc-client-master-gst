@@ -3,6 +3,7 @@ project(kvs-webrtc-client-master-gst VERSION 0.1.0 LANGUAGES C CXX)
 
 include(CTest)
 include(FetchContent)
+find_program(PATCH_EXECUTABLE patch REQUIRED)
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-app-1.0>=1.20 gstreamer-video-1.0>=1.20)
@@ -20,6 +21,23 @@ FetchContent_Declare(kvs
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 FetchContent_MakeAvailable(kvs)
 
+# 取得済みのv1.20.2にも未適用分を反映し、外部から指定したソースは変更しない。
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kvs_SOURCE_DIR}/src/source/Signaling/LwsApiCalls.c")
+foreach(fix IN ITEMS wakeup reconnect)
+    set(kvs_patch "${CMAKE_CURRENT_SOURCE_DIR}/patches/kvs-signaling-${fix}.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kvs_patch}")
+    set(kvs_patch_command "${PATCH_EXECUTABLE}" -p1 --fuzz=0 --input "${kvs_patch}")
+    execute_process(COMMAND ${kvs_patch_command} --reverse --force --dry-run
+        WORKING_DIRECTORY "${kvs_SOURCE_DIR}" RESULT_VARIABLE kvs_patch_check OUTPUT_QUIET)
+    if(NOT kvs_patch_check STREQUAL "0")
+        if(FETCHCONTENT_SOURCE_DIR_KVS)
+            message(FATAL_ERROR "指定されたKVS SDKにシグナリングの修正 (${fix}) がありません。")
+        endif()
+        execute_process(COMMAND ${kvs_patch_command} --forward
+            WORKING_DIRECTORY "${kvs_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+endforeach()
+
 add_library(kvs_master_core STATIC src/config.cpp src/media.cpp src/session.cpp src/signaling.cpp)
 target_compile_features(kvs_master_core PUBLIC cxx_std_20)
 set_target_properties(kvs_master_core PROPERTIES CXX_EXTENSIONS OFF)
@@ -36,6 +54,13 @@ if(BUILD_TESTING)
     target_link_libraries(${PROJECT_NAME}-tests PRIVATE kvs_master_core)
     add_test(NAME core COMMAND ${PROJECT_NAME}-tests)
     set_tests_properties(core PROPERTIES TIMEOUT 30 FAIL_REGULAR_EXPRESSION "lws-test.example.invalid")
+    # パッチを当てた関数を直接試すため、ここだけSDKの内部ヘッダーを使う。
+    add_executable(${PROJECT_NAME}-wakeup tests/wakeup.cpp)
+    target_include_directories(${PROJECT_NAME}-wakeup SYSTEM PRIVATE "${kvs_SOURCE_DIR}/src/source")
+    target_compile_definitions(${PROJECT_NAME}-wakeup PRIVATE KVS_USE_OPENSSL)
+    target_link_libraries(${PROJECT_NAME}-wakeup PRIVATE kvs_master_core)
+    add_test(NAME signaling-wakeup COMMAND ${PROJECT_NAME}-wakeup)
+    set_tests_properties(signaling-wakeup PROPERTIES TIMEOUT 5)
     if(DEFINED ENV{WSL_INTEROP})
         # WSL2ではGStreamerの初回探索時に非対応のAdrenoドライバーを開かない。
         set_tests_properties(core PROPERTIES ENVIRONMENT "VK_LOADER_DRIVERS_DISABLE=freedreno_icd.json")
