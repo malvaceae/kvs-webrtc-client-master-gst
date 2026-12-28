@@ -1,7 +1,7 @@
 #pragma once
 #include "session.hpp"
 
-namespace doorbell {
+namespace kvs_master {
 class Signaling {
   public:
     explicit Signaling(DeviceConfig config);

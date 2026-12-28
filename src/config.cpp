@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <unistd.h>
 
-namespace doorbell {
+namespace kvs_master {
 namespace {
 std::string required(const char *name) {
     const char *value = std::getenv(name);
@@ -25,26 +25,27 @@ std::string path(const char *name) {
 }
 
 MediaConfig MediaConfig::from_environment() {
-    const auto mode = required("DOORBELL_INPUT");
+    const auto mode = required("KVS_MASTER_INPUT");
     if (mode == "test")
         return {Input::Test, Encoder::Software, {}, {}};
-    MediaConfig media{Input::H264, Encoder::V4l2, required("DOORBELL_CAMERA"), required("DOORBELL_MIC")};
+    MediaConfig media{Input::H264, Encoder::V4l2, required("KVS_MASTER_VIDEO_DEVICE"),
+                      required("KVS_MASTER_AUDIO_DEVICE")};
     if (mode == "mjpeg")
         media.input = Input::Mjpeg;
     else if (mode == "yuyv")
         media.input = Input::Yuyv;
     else if (mode != "h264")
-        throw std::invalid_argument("DOORBELL_INPUT は test、h264、mjpeg、yuyv から選んでください");
+        throw std::invalid_argument("KVS_MASTER_INPUT は test、h264、mjpeg、yuyv から選んでください");
 
     if (media.input != Input::H264) {
-        if (auto value = std::getenv("DOORBELL_ENCODER")) {
+        if (auto value = std::getenv("KVS_MASTER_ENCODER")) {
             if (std::string_view(value) == "x264")
                 media.encoder = Encoder::Software;
             else if (std::string_view(value) != "v4l2")
-                throw std::invalid_argument("DOORBELL_ENCODER は v4l2 または x264 を指定してください");
+                throw std::invalid_argument("KVS_MASTER_ENCODER は v4l2 または x264 を指定してください");
         }
     }
-    // USBの挿し直しで変わる番号を使うと、室内用の音声を配信する危険がある。
+    // USBの挿し直しで変わる番号を使うと、指定していないマイクの音声を配信する危険がある。
     if (!std::regex_match(media.camera, std::regex(R"(/dev/v4l/by-(id|path)/[^./][^/]*)")) ||
         !std::regex_match(media.microphone, std::regex(R"(/dev/snd/by-(id|path)/[^./][^/]*)")))
         throw std::invalid_argument("USB機器はby-idまたはby-pathの固定パスで指定してください");

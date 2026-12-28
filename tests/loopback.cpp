@@ -5,7 +5,7 @@
 #include <poll.h>
 #include <unistd.h>
 
-using namespace doorbell;
+using namespace kvs_master;
 
 namespace {
 void handle(Master &master, const std::string &line) {

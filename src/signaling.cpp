@@ -7,7 +7,7 @@
 #include <mutex>
 #include <thread>
 
-namespace doorbell {
+namespace kvs_master {
 using namespace std::chrono_literals;
 
 struct Signaling::Mailbox {
@@ -105,7 +105,7 @@ struct Signaling::Client {
         info.loggingLevel = LOG_LEVEL_SILENT;
         // 再試行は外側で行い、同期APIの呼び出しごとに停止要求を確認する。
         info.signalingClientCreationMaxRetryAttempts = 0;
-        copy_to(info.clientId, "DoorbellMaster");
+        copy_to(info.clientId, "KvsWebRtcClientMasterGst");
         SignalingClientCallbacks callbacks{};
         callbacks.version = SIGNALING_CLIENT_CALLBACKS_CURRENT_VERSION;
         callbacks.customData = id;

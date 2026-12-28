@@ -12,7 +12,7 @@
 #include <thread>
 #include <vector>
 
-namespace doorbell {
+namespace kvs_master {
 using Clock = std::chrono::steady_clock;
 enum class Kind { Video, Audio };
 

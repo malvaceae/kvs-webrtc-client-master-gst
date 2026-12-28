@@ -3,9 +3,10 @@
 #include <cstdlib>
 #include <gst/gst.h>
 #include <iostream>
+#include <libwebsockets.h>
 #include <thread>
 
-using namespace doorbell;
+using namespace kvs_master;
 using namespace std::chrono_literals;
 
 namespace {
@@ -24,24 +25,26 @@ template <class Operation> void rejected(Operation op) {
 }
 
 void config() {
-    unsetenv("DOORBELL_INPUT");
+    unsetenv("KVS_MASTER_INPUT");
     rejected([] { MediaConfig::from_environment(); });
-    setenv("DOORBELL_INPUT", "mjpeg", 1);
-    setenv("DOORBELL_ENCODER", "x264", 1);
-    setenv("DOORBELL_CAMERA", "/dev/video0", 1);
-    setenv("DOORBELL_MIC", "/dev/snd/by-id/test-front", 1);
+    setenv("KVS_MASTER_INPUT", "mjpeg", 1);
+    setenv("KVS_MASTER_ENCODER", "x264", 1);
+    setenv("KVS_MASTER_VIDEO_DEVICE", "/dev/video0", 1);
+    setenv("KVS_MASTER_AUDIO_DEVICE", "/dev/snd/by-id/test-mic", 1);
     rejected([] { MediaConfig::from_environment(); });
-    setenv("DOORBELL_CAMERA", "/dev/v4l/by-id/test-camera", 1);
+    setenv("KVS_MASTER_VIDEO_DEVICE", "/dev/v4l/by-id/test-camera", 1);
     auto cfg = MediaConfig::from_environment();
     expect(cfg.input == Input::Mjpeg && cfg.encoder == Encoder::Software, "変換設定が一致しません");
-    setenv("DOORBELL_MIC", "/dev/snd/by-path/test-usb-port", 1);
+    expect(cfg.camera == "/dev/v4l/by-id/test-camera" && cfg.microphone == "/dev/snd/by-id/test-mic",
+           "映像と音声の入力設定が一致しません");
+    setenv("KVS_MASTER_AUDIO_DEVICE", "/dev/snd/by-path/test-usb-port", 1);
     expect(MediaConfig::from_environment().microphone.ends_with("test-usb-port"), "ポート指定を受理しません");
-    for (auto *mic : {"default", "hw:0", "hw:CARD=1,DEV=0", "hw:CARD=Front,DEV=0", "/dev/snd/controlC0",
+    for (auto *mic : {"default", "hw:0", "hw:CARD=1,DEV=0", "hw:CARD=USB,DEV=0", "/dev/snd/controlC0",
                       "/dev/snd/by-id/../controlC2", "hw:CARD=Test,DEV=0 ! fakesink"}) {
-        setenv("DOORBELL_MIC", mic, 1);
+        setenv("KVS_MASTER_AUDIO_DEVICE", mic, 1);
         rejected([] { MediaConfig::from_environment(); });
     }
-    setenv("DOORBELL_INPUT", "test", 1);
+    setenv("KVS_MASTER_INPUT", "test", 1);
     auto test = MediaConfig::from_environment();
     expect(test.camera.empty() && test.microphone.empty(), "合成入力に実機が設定されています");
 }
@@ -123,6 +126,8 @@ int main() {
         setenv("DEBUG_LOG_SDP", "1", 1);
         Runtime runtime;
         expect(!std::getenv("AWS_KVS_LOG_LEVEL") && !std::getenv("DEBUG_LOG_SDP"), "詳細ログが有効です");
+        lws_set_log_level(LLL_NOTICE | LLL_INFO | LLL_WARN | LLL_ERR, nullptr);
+        lwsl_notice("lws-test.example.invalid\n");
         config();
         queue();
         media();

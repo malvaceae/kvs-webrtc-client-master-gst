@@ -3,11 +3,12 @@
 #include <algorithm>
 #include <com/amazonaws/kinesis/video/webrtcclient/Include.h>
 #include <cstdlib>
+#include <libwebsockets.h>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
-namespace doorbell {
+namespace kvs_master {
 inline void checked(STATUS status, const char *context) {
     if (STATUS_FAILED(status))
         throw std::runtime_error(std::string(context) + " (" + std::to_string(status) + ")");
@@ -27,6 +28,8 @@ class Runtime {
         if (unsetenv("AWS_KVS_LOG_LEVEL") != 0 || unsetenv("DEBUG_LOG_SDP") != 0)
             throw std::runtime_error("SDKのログ設定に失敗しました");
         SET_LOGGER_LOG_LEVEL(LOG_LEVEL_SILENT);
+        // IoT認証時にSDKがlibwebsocketsのログレベルを戻すため、接続先を含む出力は受け口で止める。
+        lws_set_log_level(0, [](int, const char *) {});
         checked(initKvsWebRtc(), "WebRTCを初期化できません");
     }
     ~Runtime() {

@@ -1,4 +1,4 @@
-# 玄関カメラのWebRTC配信
+# kvs-webrtc-client-master-gst
 
 USBカメラとマイクからH.264映像とOpus音声をWebRTCのViewerに配信します。Raspberry Pi 4 Model B相当の端末を想定しています。
 
@@ -21,20 +21,20 @@ sudo apt-get install --no-install-recommends \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   gstreamer1.0-plugins-ugly gstreamer1.0-alsa clang-format
 
-build="$HOME/.cache/doorbell-dev-v1/build"
+build="$HOME/.cache/kvs-webrtc-client-master-gst/build"
 cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$build" --parallel 4
 ctest --test-dir "$build" --output-on-failure
 clang-format --dry-run --Werror src/*.cpp src/*.hpp tests/*.cpp
 ```
 
-`doorbell-tests` は合成入力、送信待ち、設定の拒否、接続前の待機を検査します。
+`kvs-webrtc-client-master-gst-tests` は合成入力、送信待ち、設定の拒否、接続前の待機を検査します。
 
-`doorbell-loopback` はAWSに接続せず、合成映像と試験音をWebRTCで配信する試験用プロセスです。試験プログラムからパイプ経由で起動し、シグナリングに標準入出力を使います。接続情報を含むため、端末やログに出力しないでください。
+`kvs-webrtc-client-master-gst-loopback` はAWSに接続せず、合成映像と試験音をWebRTCで配信する試験用プロセスです。試験プログラムからパイプ経由で起動し、シグナリングに標準入出力を使います。接続情報を含むため、端末やログに出力しないでください。
 
 ## AWSに接続する場合
 
-`doorbell` はAWSに接続する実行ファイルです。`DOORBELL_INPUT=test` でもシグナリングにはAWSを使います。クラウドに接続しない試験には上記の `doorbell-loopback` を使います。
+`kvs-webrtc-client-master-gst` はAWSに接続する実行ファイルです。`KVS_MASTER_INPUT=test` でもシグナリングにはAWSを使います。クラウドに接続しない試験には上記の `kvs-webrtc-client-master-gst-loopback` を使います。
 
 1. 配信端末のリポジトリ外で環境専用の秘密鍵とCSRを作ります。下記の例は新しい空のディレクトリで1回だけ実行します。既存の鍵を上書きしないでください。
 2. 秘密鍵は端末に残し、CSRからAWS IoTの端末証明書を発行します。証明書を有効にし、対象のThingと、ロールエイリアスに対して `iot:AssumeRoleWithCertificate` を許可するIoTポリシーを証明書に関連付けます。
@@ -42,7 +42,7 @@ clang-format --dry-run --Werror src/*.cpp src/*.hpp tests/*.cpp
 
 ```bash
 umask 077
-openssl req -new -newkey rsa:2048 -noenc -subj '/CN=doorbell' -keyout device.key -out device.csr
+openssl req -new -newkey rsa:2048 -noenc -subj '/CN=kvs-webrtc-client-master-gst' -keyout device.key -out device.csr
 ```
 
 | 環境変数 | 内容 |
@@ -53,10 +53,14 @@ openssl req -new -newkey rsa:2048 -noenc -subj '/CN=doorbell' -keyout device.key
 | `AWS_IOT_CORE_ROLE_ALIAS` | 対象チャネルにMasterとして接続できるIAMロールを指定したAWS IoTのロールエイリアス名 |
 | `AWS_IOT_CORE_CREDENTIAL_ENDPOINT` | AWS IoTの `iot:CredentialProvider` エンドポイントのホスト名。スキームなし |
 | `AWS_IOT_CORE_CERT` / `AWS_IOT_CORE_PRIVATE_KEY` | デバイス証明書と対応する秘密鍵の絶対パス |
-| `AWS_KVS_CACERT_PATH` | 信頼するCA証明書の絶対パス |
-| `DOORBELL_INPUT` | 合成入力は `test`。USB機器では `h264`、`mjpeg`、`yuyv` のいずれか |
+| `AWS_KVS_CACERT_PATH` | KVSとIoTのサーバー検証用にAmazon Root CA 1単体のPEMを指定。Ubuntuでは `/etc/ssl/certs/Amazon_Root_CA_1.pem` |
+| `KVS_MASTER_INPUT` | 合成入力は `test`。USB機器では `h264`、`mjpeg`、`yuyv` のいずれか |
+| `KVS_MASTER_VIDEO_DEVICE` / `KVS_MASTER_AUDIO_DEVICE` | USB機器を使う場合の映像と音声の固定パス |
+| `KVS_MASTER_ENCODER` | `mjpeg` と `yuyv` の場合は `v4l2` (既定) または `x264` |
 
-環境変数を設定後、`"$build/doorbell"` を実行します。終了はSIGINTまたはSIGTERMです。プロセスは [AWS IoT認証情報プロバイダー](https://docs.aws.amazon.com/iot/latest/developerguide/authorizing-direct-aws.html) から一時認証情報を取得します。
+この構成のlibwebsocketsでは、複数の証明書を連結したCAバンドルを指定すると、IoTの認証に成功してもKVSのチャネル照会でサーバー証明書の検証に失敗する場合があります。端末の証明書とCA証明書は別のファイルです。
+
+環境変数を設定後、`"$build/kvs-webrtc-client-master-gst"` を実行します。終了はSIGINTまたはSIGTERMです。プロセスは [AWS IoT認証情報プロバイダー](https://docs.aws.amazon.com/iot/latest/developerguide/authorizing-direct-aws.html) から一時認証情報を取得します。
 
 ## PiとUSB機器の設定
 
@@ -66,12 +70,12 @@ openssl req -new -newkey rsa:2048 -noenc -subj '/CN=doorbell' -keyout device.key
 ls -l /dev/v4l/by-id/ /dev/v4l/by-path/
 ls -l /dev/snd/by-id/ /dev/snd/by-path/
 arecord -l
-v4l2-ctl --device "$DOORBELL_CAMERA" --list-formats-ext
+v4l2-ctl --device "$KVS_MASTER_VIDEO_DEVICE" --list-formats-ext
 ```
 
-- `DOORBELL_CAMERA` は `/dev/v4l/by-id/` または `/dev/v4l/by-path/` 配下の映像入力に設定します。1280×720、15fpsの対応を確認します。
-- `DOORBELL_MIC` は `/dev/snd/by-id/` または `/dev/snd/by-path/` 配下にある玄関用の固定リンクに設定します。リンク先の `controlC番号` からALSAのカードを解決し、キャプチャデバイス0を開きます。カメラ内蔵マイクも外付けUSBマイクも同じ指定方法です。
+- `KVS_MASTER_VIDEO_DEVICE` は `/dev/v4l/by-id/` または `/dev/v4l/by-path/` 配下の映像入力に設定します。1280×720、15fpsの対応を確認します。
+- `KVS_MASTER_AUDIO_DEVICE` は `/dev/snd/by-id/` または `/dev/snd/by-path/` 配下にある配信用マイクの固定リンクに設定します。リンク先の `controlC番号` からALSAのカードを解決し、キャプチャデバイス0を開きます。カメラ内蔵マイクも外付けUSBマイクも同じ指定方法です。
 - 同型機のIDを区別できない場合はポートを固定して `by-path` を使います。マイクを別のポートへ移したときは設置を再確認します。指定機器が消えた場合は音声だけを停止し、同じ固定リンクで開き直します。
-- `h264` はConstrained Baseline Level 3.1の入力を再エンコードせず送ります。非対応の場合は `mjpeg` か `yuyv` を選び、`DOORBELL_ENCODER` に `v4l2` (既定) または `x264` を設定します。`gst-inspect-1.0 v4l2h264enc` でハードウェア対応を確認します。
+- `h264` はConstrained Baseline Level 3.1の入力を再エンコードせず送ります。非対応の場合は `mjpeg` か `yuyv` を選び、`KVS_MASTER_ENCODER` でエンコーダーを選択します。`gst-inspect-1.0 v4l2h264enc` でハードウェア対応を確認します。
 
 実機ではカメラの出力形式、最初の映像までの時間、音ずれ、USBの抜き差し後の入力、長時間の温度と負荷を確認します。WSL2の合成入力だけでは判定できません。

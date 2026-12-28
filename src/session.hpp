@@ -8,7 +8,7 @@
 #include <map>
 #include <string>
 
-namespace doorbell {
+namespace kvs_master {
 enum class SignalType { Offer, Answer, Candidate };
 struct Signal {
     SignalType type;

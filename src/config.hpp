@@ -2,7 +2,7 @@
 
 #include <string>
 
-namespace doorbell {
+namespace kvs_master {
 enum class Input { Test, H264, Mjpeg, Yuyv };
 enum class Encoder { Software, V4l2 };
 

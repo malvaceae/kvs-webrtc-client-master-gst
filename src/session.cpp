@@ -7,7 +7,7 @@
 #include <thread>
 #include <utility>
 
-namespace doorbell {
+namespace kvs_master {
 using namespace std::chrono_literals;
 namespace {
 constexpr auto max_viewers = 10u;
@@ -61,7 +61,7 @@ class Peer {
         track.kind = picture ? MEDIA_STREAM_TRACK_KIND_VIDEO : MEDIA_STREAM_TRACK_KIND_AUDIO;
         track.codec = picture ? RTC_CODEC_H264_PROFILE_42E01F_LEVEL_ASYMMETRY_ALLOWED_PACKETIZATION_MODE
                               : RTC_CODEC_OPUS;
-        copy_to(track.streamId, "doorbell");
+        copy_to(track.streamId, "kvs-webrtc-client-master-gst");
         copy_to(track.trackId, picture ? "video" : "audio");
         RtcRtpTransceiverInit init{};
         init.direction = RTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY;

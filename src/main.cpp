@@ -13,7 +13,7 @@ void stop(int) {
 }
 
 int main() {
-    using namespace doorbell;
+    using namespace kvs_master;
     using namespace std::chrono_literals;
     std::signal(SIGINT, stop);
     std::signal(SIGTERM, stop);

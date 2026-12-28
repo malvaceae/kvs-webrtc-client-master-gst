@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <utility>
 
-namespace doorbell {
+namespace kvs_master {
 using namespace std::chrono_literals;
 namespace {
 std::string pipeline(const MediaConfig &cfg, Kind kind) {
@@ -67,7 +67,7 @@ struct Capture::Pipeline {
         std::smatch card;
         if (ec || !std::regex_match(target, card, std::regex(R"(/dev/snd/controlC([0-9]+))")) ||
             ::stat(target.c_str(), &mic) != 0 || !S_ISCHR(mic.st_mode))
-            throw std::runtime_error("玄関マイクを確認できません");
+            throw std::runtime_error("マイクを確認できません");
         return "hw:" + card[1].str() + ",0";
     }
 
@@ -76,7 +76,7 @@ struct Capture::Pipeline {
         struct stat current{};
         if (::stat(config.microphone.c_str(), &current) != 0 || mic.st_dev != current.st_dev ||
             mic.st_ino != current.st_ino || mic.st_rdev != current.st_rdev)
-            throw std::runtime_error("玄関マイクの接続が変わりました");
+            throw std::runtime_error("マイクの接続が変わりました");
     }
 
     void reset() {
@@ -184,7 +184,7 @@ SharedPacket Capture::read() {
     } catch (const std::runtime_error &error) {
         p.reset();
         if (!failures_)
-            std::cerr << (kind_ == Kind::Video ? "映像 " : "玄関音声 ") << error.what() << '\n';
+            std::cerr << (kind_ == Kind::Video ? "映像 " : "音声 ") << error.what() << '\n';
         retry_ = now + 1s * (1 << std::min(failures_, 4u));
         ++failures_;
         return {};
