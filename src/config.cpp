@@ -38,13 +38,11 @@ MediaConfig MediaConfig::from_environment() {
     else if (mode != "h264")
         throw std::invalid_argument("KVS_MASTER_INPUT は test、h264、mjpeg、yuyv から選んでください");
 
-    if (media.input != Input::H264) {
-        if (auto value = std::getenv("KVS_MASTER_ENCODER")) {
-            if (std::string_view(value) == "x264")
-                media.encoder = Encoder::Software;
-            else if (std::string_view(value) != "v4l2")
-                throw std::invalid_argument("KVS_MASTER_ENCODER は v4l2 または x264 を指定してください");
-        }
+    if (auto value = std::getenv("KVS_MASTER_ENCODER")) {
+        if (std::string_view(value) == "x264")
+            media.encoder = Encoder::Software;
+        else if (std::string_view(value) != "v4l2")
+            throw std::invalid_argument("KVS_MASTER_ENCODER は v4l2 または x264 を指定してください");
     }
     if (auto value = std::getenv("KVS_MASTER_SPEAKER_DEVICE"))
         media.speaker = value;

@@ -46,6 +46,9 @@ std::string pipeline(const MediaConfig &cfg, Kind kind, bool echo) {
         switch (cfg.input) {
         case Input::H264:
             steps += "video/x-h264,width=1280,height=720,framerate=15/1 ! ";
+            // ソフトウェア処理時は最初の映像がGPUの初期化待ちになるのを避ける。
+            steps +=
+                cfg.encoder == Encoder::Software ? "decodebin force-sw-decoders=true ! " : "decodebin ! ";
             break;
         case Input::Mjpeg:
             steps += "image/jpeg,width=1280,height=720,framerate=15/1 ! jpegdec ! ";
@@ -57,16 +60,17 @@ std::string pipeline(const MediaConfig &cfg, Kind kind, bool echo) {
             steps += "video/x-raw,width=1280,height=720,framerate=15/1 ! ";
             break;
         }
-        if (cfg.input != Input::H264) {
-            steps += "videoconvert ! video/x-raw,format=I420 ! ";
-            steps += cfg.encoder == Encoder::Software
-                         ? "x264enc tune=zerolatency speed-preset=ultrafast bitrate=1500 bframes=0 "
-                           "key-int-max=30 ! "
-                         : "v4l2h264enc "
-                           "extra-controls=\"controls,video_bitrate=1500000,h264_i_frame_period=30\" ! ";
-            steps += "video/x-h264,profile=constrained-baseline,level=(string)3.1 ! ";
-        }
-        steps += "h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au ! ";
+        steps += "videoconvert ! video/x-raw,format=I420 ! "
+                 "clockoverlay time-format=\"%Y-%m-%d %H:%M:%S\" halignment=left valignment=top "
+                 "xpad=32 ypad=28 auto-resize=false font-desc=\"DejaVu Sans Mono Bold 25\" "
+                 "shaded-background=true shading-value=128 ! ";
+        steps += cfg.encoder == Encoder::Software
+                     ? "x264enc tune=zerolatency speed-preset=ultrafast bitrate=1500 bframes=0 "
+                       "key-int-max=30 ! "
+                     : "v4l2h264enc "
+                       "extra-controls=\"controls,video_bitrate=1500000,h264_i_frame_period=30\" ! ";
+        steps += "video/x-h264,profile=constrained-baseline,level=(string)3.1 ! "
+                 "h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au ! ";
     }
     // エンコード済みの差分フレームを捨てると、次のキーフレームまで復号できない。
     return steps + "appsink name=out sync=false max-buffers=4 wait-on-eos=false";
@@ -180,7 +184,7 @@ SharedPacket Capture::read() {
             const auto *info = caps ? gst_caps_get_structure(caps, 0) : nullptr;
             if (!info || g_strcmp0(gst_structure_get_string(info, "profile"), "constrained-baseline") ||
                 g_strcmp0(gst_structure_get_string(info, "level"), "3.1"))
-                throw std::runtime_error("H.264はConstrained Baseline Level 3.1で入力してください");
+                throw std::runtime_error("送信用のH.264がConstrained Baseline Level 3.1ではありません");
         }
         auto buffer = gst_sample_get_buffer(sample.get());
         if (!buffer || !GST_BUFFER_PTS_IS_VALID(buffer) ||

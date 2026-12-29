@@ -56,6 +56,12 @@ void config() {
     expect(cfg.input == Input::Mjpeg && cfg.encoder == Encoder::Software, "変換設定が一致しません");
     expect(cfg.camera == "/dev/v4l/by-id/test-camera" && cfg.microphone == "/dev/snd/by-id/test-mic",
            "映像と音声の入力設定が一致しません");
+    setenv("KVS_MASTER_INPUT", "h264", 1);
+    expect(MediaConfig::from_environment().encoder == Encoder::Software, "H.264入力でx264を選べません");
+    setenv("KVS_MASTER_ENCODER", "unknown", 1);
+    rejected([] { MediaConfig::from_environment(); });
+    unsetenv("KVS_MASTER_ENCODER");
+    expect(MediaConfig::from_environment().encoder == Encoder::V4l2, "既定のエンコーダーが不正です");
     setenv("KVS_MASTER_AUDIO_DEVICE", "/dev/snd/by-path/test-usb-port", 1);
     expect(MediaConfig::from_environment().microphone.ends_with("test-usb-port"), "ポート指定を受理しません");
     for (auto *mic : {"default", "hw:0", "hw:CARD=1,DEV=0", "hw:CARD=USB,DEV=0", "/dev/snd/controlC0",

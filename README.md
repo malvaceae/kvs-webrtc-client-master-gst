@@ -6,6 +6,7 @@ USBカメラとマイクからH.264映像とOpus音声をWebRTCのViewerに配�
 
 - 最初の視聴者の接続後に入力を開き、最後の視聴者が切断されて約1秒で解放します。接続の消失を検出する時間は別途かかります。
 - 入力は視聴者間で共有し、接続と送信待ちは視聴者ごとに管理します。シグナリングの再接続中も既存のメディア送信を継続します。
+- 映像の左上に [clockoverlay](https://gstreamer.freedesktop.org/documentation/pango/clockoverlay.html) で配信端末の日時を `YYYY-MM-DD HH:MM:SS` (24時間表記) で合成します。端末のタイムゾーンと時刻同期を `timedatectl` で確認してください。
 - AndroidエミュレータのChromeで解像度を誤認して映像が緑色になるため、H.264の各フレームの先頭にある区切り情報 (AUD) を送信前に除きます。復号に必要なSPSとPPSは保持します。
 - 音声入力には指定したマイクを1台だけ使います。映像と音声は録画・保存しません。
 
@@ -39,7 +40,8 @@ sudo apt-get install --no-install-recommends \
   libssl-dev libcurl4-openssl-dev libwebsockets-dev libsrtp2-dev libusrsctp-dev libcap-dev libopus-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
-  gstreamer1.0-plugins-ugly gstreamer1.0-alsa clang-format
+  gstreamer1.0-plugins-ugly gstreamer1.0-alsa gstreamer1.0-x fonts-dejavu-mono clang-format
+gst-inspect-1.0 clockoverlay >/dev/null
 
 build="$HOME/.cache/kvs-webrtc-client-master-gst/build"
 cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release
@@ -80,7 +82,7 @@ openssl req -new -newkey rsa:2048 -noenc -subj '/CN=kvs-webrtc-client-master-gst
 | `KVS_MASTER_VIDEO_DEVICE` / `KVS_MASTER_AUDIO_DEVICE` | USB機器を使う場合の映像と音声の固定パス |
 | `KVS_MASTER_SPEAKER_DEVICE` | USBスピーカーの固定リンク。USB入力で未指定なら視聴のみ |
 | `KVS_MASTER_SPEAKER_PCM` | 指定したスピーカーのALSA再生デバイス番号 (既定は0) |
-| `KVS_MASTER_ENCODER` | `mjpeg` と `yuyv` の場合は `v4l2` (既定) または `x264` |
+| `KVS_MASTER_ENCODER` | USBカメラの全入力形式で `v4l2` (既定) または `x264`。合成入力では常に `x264` |
 
 この構成のlibwebsocketsでは、複数の証明書を連結したCAバンドルを指定すると、IoTの認証に成功してもKVSのチャネル照会でサーバー証明書の検証に失敗する場合があります。端末の証明書とCA証明書は別のファイルです。
 
@@ -94,7 +96,7 @@ openssl req -new -newkey rsa:2048 -noenc -subj '/CN=kvs-webrtc-client-master-gst
 
 ### 初回の配置
 
-Pi上で[ビルドと試験](#wsl2でビルドと試験)の手順を実行し、同じシェルで次を実行します。`runtime` には配信用の実行ファイルとSDKの共有ライブラリが入ります。GStreamerとOSのライブラリは引き続き必要です。
+Pi上で[ビルドと試験](#wsl2でビルドと試験)の手順を実行し、同じシェルで次を実行します。`runtime` には配信用の実行ファイルとSDKの共有ライブラリが入ります。GStreamerとOSのライブラリは引き続き必要です。日時の合成には `gstreamer1.0-x` に含まれるPangoプラグインを使います。デスクトップ環境は不要です。
 
 ```bash
 name=kvs-webrtc-client-master-gst
@@ -152,6 +154,6 @@ v4l2-ctl --device "$KVS_MASTER_VIDEO_DEVICE" --list-formats-ext
 - `KVS_MASTER_AUDIO_DEVICE` は `/dev/snd/by-id/` または `/dev/snd/by-path/` 配下にある配信用マイクの固定リンクに設定します。リンク先の `controlC番号` からALSAのカードを解決し、キャプチャデバイス0を開きます。カメラ内蔵マイクも外付けUSBマイクも同じ指定方法です。
 - `KVS_MASTER_SPEAKER_DEVICE` は再生先の `/dev/snd/by-id/` または `/dev/snd/by-path/` 配下の固定リンクです。`aplay -l` で再生デバイス番号を確認し、0以外なら `KVS_MASTER_SPEAKER_PCM` に指定します。カード番号は固定リンクから解決します。
 - 同型機のIDを区別できない場合はポートを固定して `by-path` を使います。マイクやスピーカーが切断された場合は映像を維持して通話を終了します。マイクは同じ固定リンクで開き直します。スピーカーは他の出力に切り替えず、再接続後にViewerから改めて通話を開始します。
-- `h264` はConstrained Baseline Level 3.1の入力を再エンコードせず送ります。非対応の場合は `mjpeg` か `yuyv` を選び、`KVS_MASTER_ENCODER` でエンコーダーを選択します。`gst-inspect-1.0 v4l2h264enc` でハードウェア対応を確認します。
+- `h264` と `mjpeg` は復号し、`yuyv` は色変換してから日時を合成し、H.264 Constrained Baseline Level 3.1にエンコードします。`v4l2` は `gst-inspect-1.0 v4l2h264enc` でハードウェア対応を確認します。`h264` の復号器は `v4l2` では自動選択し、`x264` ではソフトウェアに限定します。
 
 実機ではカメラの出力形式、最初の映像までの時間、音ずれ、USBの抜き差し、長時間の温度と負荷を確認します。スピーカーは小さい音量から始め、同時に話したときの聞き取りやすさ、エコーとハウリングを確認します。WSL2の合成入力だけでは判定できません。
