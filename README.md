@@ -5,6 +5,7 @@ USBカメラとマイクからH.264映像とOpus音声をWebRTCのViewerに配�
 [GStreamer](https://gstreamer.freedesktop.org/) で入力を処理し、[Kinesis Video Streams WebRTC C SDK](https://github.com/awslabs/amazon-kinesis-video-streams-webrtc-sdk-c/tree/v1.20.2) のMasterとして送信します。公式の [Masterサンプル](https://github.com/awslabs/amazon-kinesis-video-streams-webrtc-sdk-c/blob/v1.20.2/samples/p2p/kvsWebRTCClientMasterGstSample.c) と [共通処理](https://github.com/awslabs/amazon-kinesis-video-streams-webrtc-sdk-c/tree/v1.20.2/samples/common) を参照し、アプリは公開APIに対してビルドします。
 
 - 最初の視聴者の接続後に入力を開き、最後の視聴者が切断されて約1秒で解放します。接続の消失を検出する時間は別途かかります。
+- 視聴要求の待機中もSDKにICE設定の有効期限を確認します。通常は[有効期間300秒](https://docs.aws.amazon.com/kinesisvideostreams/latest/APIReference/API_signaling_IceServer.html)の[残り30秒](https://github.com/awslabs/amazon-kinesis-video-streams-webrtc-sdk-c/blob/v1.20.2/src/source/Signaling/Signaling.h#L21)でKVSから再取得するため、視聴者がいなくても約4分30秒ごとに通信します。更新中に届いた新規要求は更新完了後に処理します。
 - 入力は視聴者間で共有し、接続と送信待ちは視聴者ごとに管理します。シグナリングの再接続中も既存のメディア送信を継続します。
 - 映像の左上に [clockoverlay](https://gstreamer.freedesktop.org/documentation/pango/clockoverlay.html) で配信端末の日時を `YYYY-MM-DD HH:MM:SS` (24時間表記) で合成します。端末のタイムゾーンと時刻同期を `timedatectl` で確認してください。
 - AndroidエミュレータのChromeで解像度を誤認して映像が緑色になるため、H.264の各フレームの先頭にある区切り情報 (AUD) を送信前に除きます。復号に必要なSPSとPPSは保持します。

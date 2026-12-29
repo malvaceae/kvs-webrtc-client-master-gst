@@ -125,14 +125,18 @@ struct Signaling::Client {
         checked(signalingClientConnectSync(handle), "KVSに接続できません");
     }
 
+    UINT32 ice_count() const {
+        UINT32 count{};
+        checked(signalingClientGetIceConfigInfoCount(handle, &count), "ICE設定を取得できません");
+        return count;
+    }
+
     std::unique_ptr<RtcConfiguration> ice() {
         auto rtc = std::make_unique<RtcConfiguration>();
         rtc->iceTransportPolicy = ICE_TRANSPORT_POLICY_ALL;
         copy_to(rtc->iceServers[0].urls, "stun:stun.kinesisvideo." + config.region + ".amazonaws.com:443");
-        UINT32 count{};
-        checked(signalingClientGetIceConfigInfoCount(handle, &count), "ICE設定を取得できません");
         // 最初のTURNサーバーのUDP、TCP、TLS候補を使う。認証情報は接続ごとにSDKから取得する。
-        if (count) {
+        if (ice_count()) {
             PIceConfigInfo cfg{};
             checked(signalingClientGetIceConfigInfo(handle, 0, &cfg), "TURN設定を取得できません");
             for (UINT32 i = 0; i < cfg->uriCount && i < MAX_ICE_CONFIG_URI_COUNT; ++i) {
@@ -189,6 +193,10 @@ struct Signaling::Client {
                 if (box->prepared.size() >= 128)
                     throw std::runtime_error("シグナリングの処理待ちが上限に達しました");
                 box->prepared.emplace_back(std::move(msg), std::move(cfg));
+            } else {
+                // SDKは件数の照会時に期限を確認し、更新が必要なときだけKVSと通信する。
+                lock.unlock();
+                ice_count();
             }
         }
     }
