@@ -1,5 +1,6 @@
 #include "config.hpp"
 
+#include <charconv>
 #include <cstdlib>
 #include <filesystem>
 #include <regex>
@@ -45,9 +46,19 @@ MediaConfig MediaConfig::from_environment() {
                 throw std::invalid_argument("KVS_MASTER_ENCODER は v4l2 または x264 を指定してください");
         }
     }
-    // USBの挿し直しで変わる番号を使うと、指定していないマイクの音声を配信する危険がある。
+    if (auto value = std::getenv("KVS_MASTER_SPEAKER_DEVICE"))
+        media.speaker = value;
+    if (auto value = std::getenv("KVS_MASTER_SPEAKER_PCM")) {
+        const auto end = value + std::string_view(value).size();
+        auto result = std::from_chars(value, end, media.playback_device);
+        if (media.speaker.empty() || result.ec != std::errc{} || result.ptr != end)
+            throw std::invalid_argument("USBスピーカーとALSAの再生デバイス番号を確認してください");
+    }
+    // USBの挿し直しで変わる番号を使うと、指定していない機器に切り替わる危険がある。
+    const std::regex sound(R"(/dev/snd/by-(id|path)/[^./][^/]*)");
     if (!std::regex_match(media.camera, std::regex(R"(/dev/v4l/by-(id|path)/[^./][^/]*)")) ||
-        !std::regex_match(media.microphone, std::regex(R"(/dev/snd/by-(id|path)/[^./][^/]*)")))
+        !std::regex_match(media.microphone, sound) ||
+        (!media.speaker.empty() && !std::regex_match(media.speaker, sound)))
         throw std::invalid_argument("USB機器はby-idまたはby-pathの固定パスで指定してください");
     return media;
 }

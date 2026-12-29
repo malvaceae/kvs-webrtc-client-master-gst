@@ -1,0 +1,10 @@
+--- a/src/source/PeerConnection/PeerConnection.c
++++ b/src/source/PeerConnection/PeerConnection.c
+@@ -1796,4 +1796,6 @@
+                                        &pKvsRtpTransceiver));
+-    CHK_STATUS(createJitterBuffer(onFrameReadyFunc, onFrameDroppedFunc, depayFunc, DEFAULT_JITTER_BUFFER_MAX_LATENCY, clockRate,
++    CHK_STATUS(createJitterBuffer(onFrameReadyFunc, onFrameDroppedFunc, depayFunc,
++                                  pRtcMediaStreamTrack->codec == RTC_CODEC_OPUS ? 120 * HUNDREDS_OF_NANOS_IN_A_MILLISECOND
++                                                                              : DEFAULT_JITTER_BUFFER_MAX_LATENCY, clockRate,
+                                   (UINT64) pKvsRtpTransceiver, &pJitterBuffer));
+     CHK_STATUS(kvsRtpTransceiverSetJitterBuffer(pKvsRtpTransceiver, pJitterBuffer));

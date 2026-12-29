@@ -1,6 +1,6 @@
 # kvs-webrtc-client-master-gst
 
-USBカメラとマイクからH.264映像とOpus音声をWebRTCのViewerに配信します。Raspberry Pi 4 Model B相当の端末を想定しています。
+USBカメラとマイクからH.264映像とOpus音声をWebRTCのViewerに配信します。USBスピーカーを設定すると、Viewerからの音声を再生しながら同時に話せます。Raspberry Pi 4 Model B相当の端末を想定しています。
 
 [GStreamer](https://gstreamer.freedesktop.org/) で入力を処理し、[Kinesis Video Streams WebRTC C SDK](https://github.com/awslabs/amazon-kinesis-video-streams-webrtc-sdk-c/tree/v1.20.2) のMasterとして送信します。公式の [Masterサンプル](https://github.com/awslabs/amazon-kinesis-video-streams-webrtc-sdk-c/blob/v1.20.2/samples/p2p/kvsWebRTCClientMasterGstSample.c) と [共通処理](https://github.com/awslabs/amazon-kinesis-video-streams-webrtc-sdk-c/tree/v1.20.2/samples/common) を参照し、アプリは公開APIに対してビルドします。
 
@@ -8,6 +8,17 @@ USBカメラとマイクからH.264映像とOpus音声をWebRTCのViewerに配�
 - 入力は視聴者間で共有し、接続と送信待ちは視聴者ごとに管理します。シグナリングの再接続中も既存のメディア送信を継続します。
 - AndroidエミュレータのChromeで解像度を誤認して映像が緑色になるため、H.264の各フレームの先頭にある区切り情報 (AUD) を送信前に除きます。復号に必要なSPSとPPSは保持します。
 - 音声入力には指定したマイクを1台だけ使います。映像と音声は録画・保存しません。
+
+## 双方向通話
+
+同時に2接続から送話できます。受信したOpusをスピーカー用に復号し、48kHzのモノラルで合成して音量を制限します。マイクには再生音を参照するエコー除去を適用します。他の通話対応Viewerには視聴のみの接続も含め、送信元ごとのOpusを再エンコードせずに中継します。送信元自身には返しません。スピーカーが切断されたときは通話を終了し、視聴を維持します。
+
+Viewerは受信用のH.264、送受信用のOpus、中継受信用のOpus2本の順にトランシーバーを作り、順序保証付きのDataChannel `talk-v1` を開いてからOfferを送ります。通常の映像と音声だけのViewerも視聴できます。
+
+1. Masterの `ready` (合成入力では `test`) を待ちます。以降の `n` は接続ごとに1から増やす要求番号です。
+2. Viewerの `start n` に対し、出力が使えるときは `granted n`、満員なら `busy n` が届きます。マイクを開くのは許可後です。準備ができたら `begin n` を送り、`active n` を受けて送話します。
+3. 開始要求後は1.5秒ごとに `ping n` を送り、`pong n` を確認します。7秒間の応答途絶、開始待ちが30秒を超えた場合、出力異常などで枠を解放し、通知できる場合は `ended n` を返します。
+4. 中止・終了時は端末のマイクを閉じて `stop n` を送ります。通信の切断時にもマイクを閉じてください。再接続時は再度開始操作が必要です。
 
 ## WSL2でビルドと試験
 
@@ -17,14 +28,15 @@ SDKのv1.20.2にはCMakeで次の修正を適用します。SDKの更新時は�
 
 1. [送信時の待機解除](patches/kvs-signaling-wakeup.patch)。ICE設定の更新後に次の通信まで応答を送れない場合があるため、別スレッドから [libwebsocketsの待機を解除](https://libwebsockets.org/lws-api-doc-v4.3-stable/html/group__service.html) し、イベントループ側で書き込みを要求します。
 2. [切断と再接続の処理](patches/kvs-signaling-reconnect.patch)。[KVSからの切断通知](https://docs.aws.amazon.com/kinesisvideostreams-webrtc-dg/latest/devguide/Disconnect.html) を受けたスレッドが自分自身の終了を待たないよう、接続を閉じてSDKの再接続スレッドに処理を引き継ぎます。送信中のバッファは処理が終わるまで解放せず、未送信のまま切断した場合は送信失敗を返します。
+3. [Opusの欠番待ち](patches/kvs-opus-jitter.patch)。音声のパケットが抜けた際、後続の音声が最大2秒分止まるため、Opusの待ち幅を120msに短縮します。アプリではSDKの滞留時間も考慮し、送話許可より前に受信した音声と200ms以上前の音声を破棄します。
 
-`FETCHCONTENT_SOURCE_DIR_KVS` で取得済みのSDKを指定するときは、あらかじめSDKのルートで `patch -p1` を使って上記の順に両方の修正を適用してください。CMakeは外部のソースを変更せず、修正がなければビルド前に停止します。
+`FETCHCONTENT_SOURCE_DIR_KVS` で取得済みのSDKを指定するときは、あらかじめSDKのルートで `patch -p1` を使って上記の順に修正を適用してください。CMakeは外部のソースを変更せず、修正がなければビルド前に停止します。
 
 ```bash
 sudo apt-get update
 sudo apt-get install --no-install-recommends \
   build-essential cmake pkg-config m4 git patch ca-certificates \
-  libssl-dev libcurl4-openssl-dev libwebsockets-dev libsrtp2-dev libusrsctp-dev libcap-dev \
+  libssl-dev libcurl4-openssl-dev libwebsockets-dev libsrtp2-dev libusrsctp-dev libcap-dev libopus-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   gstreamer1.0-plugins-ugly gstreamer1.0-alsa clang-format
@@ -38,7 +50,7 @@ clang-format --dry-run --Werror src/*.cpp src/*.hpp tests/*.cpp
 
 `kvs-webrtc-client-master-gst-tests` は合成入力、送信待ち、設定の拒否、接続前の待機を検査します。
 
-`signaling-wakeup` はローカルのソケットで送信時の待機解除を検査し、`GO_AWAY` と `RECONNECT_ICE_SERVER` の処理が受信スレッドを止めないことを確認します。このテストに限り、修正対象のSDK内部の関数を呼びます。
+`calls` は通話の許可、失効、音声の中継、合成音の出力を検査します。`opus-jitter` はRTP欠番後の音声再開を、`signaling-wakeup` はローカルソケットでの待機解除と再接続通知を検査します。後者2つは修正対象のSDK内部の関数を呼びます。
 
 `kvs-webrtc-client-master-gst-loopback` はAWSに接続せず、合成映像と試験音をWebRTCで配信する試験用プロセスです。試験プログラムからパイプ経由で起動し、シグナリングに標準入出力を使います。接続情報を含むため、端末やログに出力しないでください。
 
@@ -66,6 +78,8 @@ openssl req -new -newkey rsa:2048 -noenc -subj '/CN=kvs-webrtc-client-master-gst
 | `AWS_KVS_CACERT_PATH` | KVSとIoTのサーバー検証用にAmazon Root CA 1単体のPEMを指定。Ubuntuでは `/etc/ssl/certs/Amazon_Root_CA_1.pem` |
 | `KVS_MASTER_INPUT` | 合成入力は `test`。USB機器では `h264`、`mjpeg`、`yuyv` のいずれか |
 | `KVS_MASTER_VIDEO_DEVICE` / `KVS_MASTER_AUDIO_DEVICE` | USB機器を使う場合の映像と音声の固定パス |
+| `KVS_MASTER_SPEAKER_DEVICE` | USBスピーカーの固定リンク。USB入力で未指定なら視聴のみ |
+| `KVS_MASTER_SPEAKER_PCM` | 指定したスピーカーのALSA再生デバイス番号 (既定は0) |
 | `KVS_MASTER_ENCODER` | `mjpeg` と `yuyv` の場合は `v4l2` (既定) または `x264` |
 
 この構成のlibwebsocketsでは、複数の証明書を連結したCAバンドルを指定すると、IoTの認証に成功してもKVSのチャネル照会でサーバー証明書の検証に失敗する場合があります。端末の証明書とCA証明書は別のファイルです。
@@ -75,6 +89,8 @@ openssl req -new -newkey rsa:2048 -noenc -subj '/CN=kvs-webrtc-client-master-gst
 ## Raspberry Pi OSで合成入力を常駐させる
 
 [systemdユニット](kvs-webrtc-client-master-gst.service) は専用ユーザーで動作し、USBカメラやマイクにアクセスできない設定です。起動するとKVSで視聴要求を待ちます。最初の接続後に白い球が動く映像と517Hzの試験音を生成し、最後の視聴者の離脱後に生成を止めます。
+
+合成入力ではUSB機器の設定を使いません。通話の受信音は `fakesink` に渡すため端末から音は出ません。他の通話対応Viewerへの中継は有効です。
 
 ### 初回の配置
 
@@ -128,12 +144,14 @@ USB入力に切り替えるときは、下記の機器の確認と入力設定�
 ls -l /dev/v4l/by-id/ /dev/v4l/by-path/
 ls -l /dev/snd/by-id/ /dev/snd/by-path/
 arecord -l
+aplay -l
 v4l2-ctl --device "$KVS_MASTER_VIDEO_DEVICE" --list-formats-ext
 ```
 
 - `KVS_MASTER_VIDEO_DEVICE` は `/dev/v4l/by-id/` または `/dev/v4l/by-path/` 配下の映像入力に設定します。1280×720、15fpsの対応を確認します。
 - `KVS_MASTER_AUDIO_DEVICE` は `/dev/snd/by-id/` または `/dev/snd/by-path/` 配下にある配信用マイクの固定リンクに設定します。リンク先の `controlC番号` からALSAのカードを解決し、キャプチャデバイス0を開きます。カメラ内蔵マイクも外付けUSBマイクも同じ指定方法です。
-- 同型機のIDを区別できない場合はポートを固定して `by-path` を使います。マイクを別のポートへ移したときは設置を再確認します。指定機器が消えた場合は音声だけを停止し、同じ固定リンクで開き直します。
+- `KVS_MASTER_SPEAKER_DEVICE` は再生先の `/dev/snd/by-id/` または `/dev/snd/by-path/` 配下の固定リンクです。`aplay -l` で再生デバイス番号を確認し、0以外なら `KVS_MASTER_SPEAKER_PCM` に指定します。カード番号は固定リンクから解決します。
+- 同型機のIDを区別できない場合はポートを固定して `by-path` を使います。マイクやスピーカーが切断された場合は映像を維持して通話を終了します。マイクは同じ固定リンクで開き直します。スピーカーは他の出力に切り替えず、再接続後にViewerから改めて通話を開始します。
 - `h264` はConstrained Baseline Level 3.1の入力を再エンコードせず送ります。非対応の場合は `mjpeg` か `yuyv` を選び、`KVS_MASTER_ENCODER` でエンコーダーを選択します。`gst-inspect-1.0 v4l2h264enc` でハードウェア対応を確認します。
 
-実機ではカメラの出力形式、最初の映像までの時間、音ずれ、USBの抜き差し後の入力、長時間の温度と負荷を確認します。WSL2の合成入力だけでは判定できません。
+実機ではカメラの出力形式、最初の映像までの時間、音ずれ、USBの抜き差し、長時間の温度と負荷を確認します。スピーカーは小さい音量から始め、同時に話したときの聞き取りやすさ、エコーとハウリングを確認します。WSL2の合成入力だけでは判定できません。

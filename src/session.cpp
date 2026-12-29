@@ -13,6 +13,13 @@ namespace {
 constexpr auto max_viewers = 10u;
 constexpr auto max_candidates = 64u;
 
+bool offers_calls(std::string_view sdp) {
+    unsigned tracks = 0;
+    for (auto pos = sdp.find("\nm=audio "); pos != sdp.npos; pos = sdp.find("\nm=audio ", pos + 1))
+        ++tracks;
+    return tracks == 1 + max_speakers && sdp.find("\nm=application ") != sdp.npos;
+}
+
 struct Connection {
     PRtcPeerConnection ptr{};
     ~Connection() {
@@ -36,6 +43,13 @@ class Peer {
     bool trickle_ = false;
     bool answered_ = false;
     PRtcRtpTransceiver video_{}, audio_{};
+    std::array<PRtcRtpTransceiver, max_speakers> relays_{};
+    std::mutex control_mutex_;
+    PRtcDataChannel channel_{};
+    std::deque<std::string> commands_;
+    bool announced_ = false;
+    std::atomic<bool> control_lost_{false};
+    double previous_delay_ = 0;
     // 破棄は送信スレッド、接続、コールバックが参照する状態の順に行う。
     Connection conn_;
     std::jthread worker_;
@@ -55,18 +69,107 @@ class Peer {
         }
     }
 
-    PRtcRtpTransceiver track(Kind kind) {
+    static void control(UINT64 ctx, PRtcDataChannel channel) noexcept {
+        auto &self = *reinterpret_cast<Peer *>(ctx);
+        if (std::string_view(channel->name) != "talk-v1")
+            return;
+        std::lock_guard lock(self.control_mutex_);
+        if (self.channel_ || !self.publisher_.supports_calls || !self.feed_.relay)
+            return;
+        if (STATUS_FAILED(dataChannelOnMessage(channel, ctx, command)))
+            self.control_lost_ = true;
+        else
+            self.channel_ = channel;
+    }
+
+    static void command(UINT64 ctx, PRtcDataChannel channel, BOOL binary, PBYTE data, UINT32 size) noexcept {
+        auto &self = *reinterpret_cast<Peer *>(ctx);
+        if (!data || binary || !size || size > 16 || self.control_lost_)
+            return;
+        try {
+            std::lock_guard lock(self.control_mutex_);
+            if (self.channel_ != channel || self.commands_.size() >= 16)
+                self.control_lost_ = true;
+            else
+                self.commands_.emplace_back(reinterpret_cast<const char *>(data), size);
+        } catch (...) {
+            self.control_lost_ = true;
+        }
+    }
+
+    static void voice(UINT64 ctx, PFrame frame) noexcept {
+        auto &self = *reinterpret_cast<Peer *>(ctx);
+        if (!frame || self.control_lost_ || self.state_ != RTC_PEER_CONNECTION_STATE_CONNECTED)
+            return;
+        try {
+            // v1.20.2は欠番の後に古い音声をまとめて渡す。フレームごとの累積滞留時間の増分から受信時刻を復元する。
+            const auto now = Clock::now();
+            RtcStats stats{};
+            stats.requestedTypeOfStats = RTC_STATS_TYPE_INBOUND_RTP;
+            checked(rtcPeerConnectionGetMetrics(self.conn_.ptr, self.audio_, &stats),
+                    "通話音声の遅延を取得できません");
+            const auto total = stats.rtcStatsObject.inboundRtpStreamStats.jitterBufferDelay;
+            const auto delay =
+                std::chrono::duration<double>(total - std::exchange(self.previous_delay_, total));
+            if (!(delay >= 0s && delay < voice_lifetime))
+                return;
+            // SDKのpresentationTsはRTPタイムスタンプに1ms分の係数を掛けた値。
+            self.publisher_.calls.receive(self.feed_.caller, frame->frameData, frame->size,
+                                          frame->presentationTs / HUNDREDS_OF_NANOS_IN_A_MILLISECOND,
+                                          now - std::chrono::duration_cast<Clock::duration>(delay));
+        } catch (...) {
+            self.control_lost_ = true;
+        }
+    }
+
+    void handle_calls() {
+        auto &calls = publisher_.calls;
+        auto &caller = feed_.caller;
+        if (control_lost_) {
+            calls.leave(caller);
+            return;
+        }
+        PRtcDataChannel channel;
+        std::deque<std::string> pending;
+        {
+            std::lock_guard lock(control_mutex_);
+            if (!channel_)
+                return;
+            channel = channel_;
+            pending.swap(commands_);
+        }
+        // SCTPのコールバックから送信せず、受信処理のロックを解放した後で応答する。
+        auto send = [&](std::string text) {
+            if (!text.empty() &&
+                STATUS_FAILED(dataChannelSend(channel, FALSE, reinterpret_cast<PBYTE>(text.data()),
+                                              static_cast<UINT32>(text.size())))) {
+                control_lost_ = true;
+                calls.leave(caller);
+            }
+        };
+        if (!announced_) {
+            send(publisher_.synthetic ? "test" : "ready");
+            announced_ = true;
+        }
+        for (const auto &msg : pending)
+            if (!control_lost_)
+                send(calls.command(caller, msg));
+        if (!control_lost_)
+            send(calls.poll(caller));
+    }
+
+    PRtcRtpTransceiver track(Kind kind, std::string_view name, bool receive = false) {
         RtcMediaStreamTrack track{};
         const bool picture = kind == Kind::Video;
         track.kind = picture ? MEDIA_STREAM_TRACK_KIND_VIDEO : MEDIA_STREAM_TRACK_KIND_AUDIO;
         track.codec = picture ? RTC_CODEC_H264_PROFILE_42E01F_LEVEL_ASYMMETRY_ALLOWED_PACKETIZATION_MODE
                               : RTC_CODEC_OPUS;
-        copy_to(track.streamId, "kvs-webrtc-client-master-gst");
-        copy_to(track.trackId, picture ? "video" : "audio");
+        copy_to(track.streamId, name.starts_with("voice") ? name : "kvs-webrtc-client-master-gst");
+        copy_to(track.trackId, name);
         RtcRtpTransceiverInit init{};
-        init.direction = RTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY;
+        init.direction =
+            receive ? RTC_RTP_TRANSCEIVER_DIRECTION_SENDRECV : RTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY;
         PRtcRtpTransceiver sender{};
-        checked(addSupportedCodec(conn_.ptr, track.codec), "コーデックを設定できません");
         checked(addTransceiver(conn_.ptr, &track, &init, &sender), "送信トラックを作成できません");
         return sender;
     }
@@ -76,25 +179,32 @@ class Peer {
             std::optional<std::uint64_t> start;
             UINT32 index = 0;
             unsigned errors = 0;
+            std::uint64_t next = 0;
         } picture, sound;
+        std::array<Track, max_speakers> voices;
         while (!stop.stop_requested()) {
             auto p = feed_.next(stop);
             if (!p)
                 break;
             const bool video = p->kind == Kind::Video;
-            auto &track = video ? picture : sound;
+            if (p->voice && (!p->voice->valid || p->expires <= Clock::now()))
+                continue;
+            auto &track = p->voice ? voices[p->voice->slot] : video ? picture : sound;
+            auto *sender = p->voice ? relays_[p->voice->slot] : video ? video_ : audio_;
             Frame f{};
             f.version = FRAME_CURRENT_VERSION;
             f.index = track.index++;
             f.flags = p->key ? FRAME_FLAG_KEY_FRAME : FRAME_FLAG_NONE;
             f.trackId = video ? DEFAULT_VIDEO_TRACK_ID : DEFAULT_AUDIO_TRACK_ID;
             // SDKのRTCP送信者レポートは、トラックごとの初回送信を時刻の基準にする。
-            f.presentationTs = f.decodingTs = p->timestamp - track.start.value_or(p->timestamp);
+            const auto start = track.start.value_or(p->timestamp);
+            const auto offset = p->timestamp > start ? p->timestamp - start : 0;
+            f.presentationTs = f.decodingTs = p->voice ? std::max(track.next, offset) : offset;
             f.duration = p->duration;
             f.size = static_cast<UINT32>(p->bytes.size());
             // SDKは入力バッファを読み取るだけだが、Frameのポインタ型は可変。
             f.frameData = const_cast<PBYTE>(p->bytes.data());
-            if (STATUS_FAILED(writeFrame(video ? video_ : audio_, &f))) {
+            if (STATUS_FAILED(writeFrame(sender, &f))) {
                 if (++track.errors >= 30) {
                     failed_ = true;
                     break;
@@ -105,6 +215,7 @@ class Peer {
                 track.errors = 0;
                 if (!track.start)
                     track.start = p->timestamp;
+                track.next = f.presentationTs + f.duration;
             }
         }
     }
@@ -126,8 +237,22 @@ class Peer {
                                                           reinterpret_cast<Peer *>(ctx)->state_ = state;
                                                       }),
                 "接続状態の通知を設定できません");
-        video_ = track(Kind::Video);
-        audio_ = track(Kind::Audio);
+        checked(addSupportedCodec(conn_.ptr,
+                                  RTC_CODEC_H264_PROFILE_42E01F_LEVEL_ASYMMETRY_ALLOWED_PACKETIZATION_MODE),
+                "H.264を設定できません");
+        checked(addSupportedCodec(conn_.ptr, RTC_CODEC_OPUS), "Opusを設定できません");
+        video_ = track(Kind::Video, "video");
+        feed_.relay = offers_calls(remote.sdp);
+        if (feed_.relay) {
+            // SDKは先頭に追加し、同じコーデックを先頭からSDPに割り当てる。
+            for (unsigned i = max_speakers; i > 0; --i)
+                relays_[i - 1] = track(Kind::Audio, "voice" + std::to_string(i - 1));
+        }
+        audio_ = track(Kind::Audio, "audio", feed_.relay);
+        if (feed_.relay) {
+            checked(transceiverOnFrame(audio_, token, voice), "通話音声を設定できません");
+            checked(peerConnectionOnDataChannel(conn_.ptr, token, control), "通話制御を設定できません");
+        }
         checked(
             transceiverOnPictureLoss(
                 video_, token, [](UINT64 ctx) { reinterpret_cast<Peer *>(ctx)->feed_.request_key = true; }),
@@ -141,6 +266,7 @@ class Peer {
     }
 
     ~Peer() {
+        control_lost_ = true;
         if (connected_)
             publisher_.detach(feed_);
     }
@@ -186,9 +312,14 @@ class Peer {
                 publisher_.attach(feed_);
             connected_ = true;
             last_connected_ = now;
+            if (feed_.relay)
+                handle_calls();
         } else {
-            if (connected_)
+            if (connected_) {
                 publisher_.detach(feed_);
+                std::lock_guard lock(control_mutex_);
+                commands_.clear();
+            }
             connected_ = false;
             if (now - last_connected_ > (state == RTC_PEER_CONNECTION_STATE_DISCONNECTED ? 5s : 25s))
                 return false;

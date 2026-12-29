@@ -1,15 +1,13 @@
 #include "media.hpp"
+#include "speaker.hpp"
 
 #include <gst/app/gstappsink.h>
 #include <gst/video/video-event.h>
 
 #include <algorithm>
-#include <filesystem>
 #include <iostream>
-#include <regex>
 #include <span>
 #include <stdexcept>
-#include <sys/stat.h>
 #include <utility>
 
 namespace kvs_master {
@@ -33,13 +31,15 @@ std::size_t leading_aud_size(GstBuffer *buffer) {
     return start_code_size(data.subspan(pos + 2)) ? pos + 2 : 0;
 }
 
-std::string pipeline(const MediaConfig &cfg, Kind kind) {
+std::string pipeline(const MediaConfig &cfg, Kind kind, bool echo) {
     const bool test = cfg.input == Input::Test;
     std::string steps;
     if (kind == Kind::Audio) {
         steps = test ? "audiotestsrc is-live=true wave=sine freq=517 volume=0.1 ! " : "alsasrc name=input ! ";
-        steps += "audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! "
-                 "opusenc bitrate=32000 frame-size=20 audio-type=voice ! ";
+        steps += "audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! ";
+        if (echo)
+            steps += "webrtcdsp probe=playback_echo gain-control=false noise-suppression=false ! ";
+        steps += "opusenc bitrate=32000 frame-size=20 audio-type=voice ! ";
     } else {
         steps =
             test ? "videotestsrc is-live=true pattern=ball ! " : "v4l2src name=input do-timestamp=true ! ";
@@ -78,27 +78,14 @@ struct Capture::Pipeline {
     GstElement *graph = nullptr;
     GstAppSink *sink = nullptr;
     GstBus *bus = nullptr;
-    struct stat mic{};
-
-    std::string microphone() {
-        std::error_code ec;
-        const auto target = std::filesystem::canonical(config.microphone, ec).string();
-        std::smatch card;
-        if (ec || !std::regex_match(target, card, std::regex(R"(/dev/snd/controlC([0-9]+))")) ||
-            ::stat(target.c_str(), &mic) != 0 || !S_ISCHR(mic.st_mode))
-            throw std::runtime_error("マイクを確認できません");
-        return "hw:" + card[1].str() + ",0";
-    }
-
-    void check_microphone() const {
-        // 機器の開閉中にカード番号が再利用されても、別のマイクの音声を送信しない。
-        struct stat current{};
-        if (::stat(config.microphone.c_str(), &current) != 0 || mic.st_dev != current.st_dev ||
-            mic.st_ino != current.st_ino || mic.st_rdev != current.st_rdev)
-            throw std::runtime_error("マイクの接続が変わりました");
-    }
+    SoundDevice mic;
+    std::unique_ptr<Speaker> speaker;
+    bool output_error = false;
+    bool echo = true;
 
     void reset() {
+        speaker.reset();
+        output_error = false;
         if (graph)
             gst_element_set_state(graph, GST_STATE_NULL);
         if (sink)
@@ -122,17 +109,27 @@ Capture::~Capture() = default;
 void Capture::open() {
     auto &p = *pipeline_;
     GError *error = nullptr;
-    p.graph = gst_parse_launch(pipeline(p.config, kind_).c_str(), &error);
+    const bool echo = kind_ == Kind::Audio && p.config.has_output() && p.echo;
+    p.graph = gst_parse_launch(pipeline(p.config, kind_, echo).c_str(), &error);
     if (error || !p.graph) {
         g_clear_error(&error);
+        p.echo = false;
         throw std::runtime_error("GStreamerのプラグインと形式を確認してください");
+    }
+    if (echo) {
+        try {
+            p.speaker = std::make_unique<Speaker>(p.graph, p.config);
+        } catch (const std::runtime_error &) {
+            p.echo = false;
+            throw;
+        }
     }
     // ALSAが提供する時計はマイクの再接続でリセットされるため、映像と同じ時計を使う。
     auto clock = gst_system_clock_obtain();
     gst_pipeline_use_clock(GST_PIPELINE(p.graph), clock);
     gst_object_unref(clock);
     if (p.config.input != Input::Test) {
-        const auto device = kind_ == Kind::Video ? p.config.camera : p.microphone();
+        const auto device = kind_ == Kind::Video ? p.config.camera : p.mic.open(p.config.microphone);
         auto source = gst_bin_get_by_name(GST_BIN(p.graph), "input");
         if (!source)
             throw std::runtime_error("入力元を初期化できません");
@@ -154,9 +151,20 @@ SharedPacket Capture::read() {
     try {
         if (!p.graph)
             open();
-        if (auto message = gst_bus_pop_filtered(p.bus, GstMessageType(GST_MESSAGE_ERROR | GST_MESSAGE_EOS))) {
+        constexpr auto events = GstMessageType(GST_MESSAGE_ERROR | GST_MESSAGE_EOS | GST_MESSAGE_LATENCY);
+        while (auto message = gst_bus_pop_filtered(p.bus, events)) {
+            if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_LATENCY) {
+                gst_message_unref(message);
+                // スピーカーの開閉後もマイクのエコー参照に実際の再生遅延を伝える。
+                if (p.speaker && !gst_bin_recalculate_latency(GST_BIN(p.graph)))
+                    p.output_error = true;
+                continue;
+            }
+            const bool output = p.speaker && p.speaker->contains(GST_MESSAGE_SRC(message));
             gst_message_unref(message);
-            throw std::runtime_error("入力が終了しました");
+            if (!output)
+                throw std::runtime_error("入力が終了しました");
+            p.output_error = true;
         }
         if (now - last_ > 6s)
             throw std::runtime_error("入力が停止しました");
@@ -165,7 +173,7 @@ SharedPacket Capture::read() {
         if (!sample)
             return {};
         if (kind_ == Kind::Audio && p.config.input != Input::Test)
-            p.check_microphone();
+            p.mic.verify();
         if (kind_ == Kind::Video) {
             // SDKがSDPで提示する42e01fと実際のビットストリームを一致させる。
             const auto *caps = gst_sample_get_caps(sample.get());
@@ -212,6 +220,35 @@ SharedPacket Capture::read() {
     }
 }
 
+std::array<SharedPacket, max_speakers> Capture::playback(Calls &calls) {
+    auto &p = *pipeline_;
+    std::array<SharedPacket, max_speakers> packets;
+    if (!calls.needed()) {
+        if (p.speaker)
+            p.speaker->stop();
+        p.output_error = false;
+        return packets;
+    }
+    try {
+        if (!p.speaker || std::exchange(p.output_error, false))
+            throw std::runtime_error("スピーカーを使用できません");
+        p.speaker->start();
+        calls.output(true);
+        for (unsigned i = 0; i < packets.size(); ++i) {
+            // 長さだけではOpusの破損を検出できないため、復号できたパケットだけを中継する。
+            if (auto packet = calls.next(i); packet && p.speaker->play(*packet))
+                packets[i] = std::move(packet);
+        }
+    } catch (const std::runtime_error &error) {
+        calls.output(false);
+        if (p.speaker)
+            p.speaker->stop();
+        std::cerr << error.what() << '\n';
+        return {};
+    }
+    return packets;
+}
+
 void Capture::request_keyframe() {
     auto now = Clock::now();
     if (kind_ == Kind::Video && pipeline_->sink && now - requested_ >= 500ms) {
@@ -223,6 +260,9 @@ void Capture::request_keyframe() {
 
 void Feed::push(const SharedPacket &packet) {
     std::lock_guard lock(mutex_);
+    if (packet->voice &&
+        (!relay || packet->voice->source == &caller || !packet->voice->valid || packets_.size() >= 16))
+        return;
     if (packets_.size() >= 32) {
         packets_.clear();
         waiting_for_key_ = true;
@@ -253,7 +293,8 @@ void Feed::reset() {
 }
 
 Publisher::Publisher(MediaConfig config)
-    : worker_([this, config = std::move(config)](std::stop_token stop) {
+    : supports_calls(config.has_output()), synthetic(config.input == Input::Test),
+      worker_([this, config = std::move(config)](std::stop_token stop) {
           while (!stop.stop_requested()) {
               std::unique_lock lock(mutex_);
               if (!ready_.wait(lock, stop, [this] { return !feeds_.empty(); }))
@@ -272,6 +313,7 @@ void Publisher::attach(Feed &feed) {
 }
 
 void Publisher::detach(Feed &feed) {
+    calls.leave(feed.caller);
     std::lock_guard lock(mutex_);
     feeds_.erase(&feed);
     feed.reset();
@@ -284,6 +326,7 @@ void Publisher::capture(const MediaConfig &config, std::stop_token stop) {
     while (!stop.stop_requested()) {
         auto picture = video.read();
         auto sound = audio.read();
+        auto voices = audio.playback(calls);
         bool key = false;
         {
             std::lock_guard lock(mutex_);
@@ -297,6 +340,9 @@ void Publisher::capture(const MediaConfig &config, std::stop_token stop) {
                     feed->push(picture);
                 if (sound)
                     feed->push(sound);
+                for (const auto &voice : voices)
+                    if (voice)
+                        feed->push(voice);
             }
         }
         if (key)

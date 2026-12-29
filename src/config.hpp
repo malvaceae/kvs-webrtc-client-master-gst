@@ -11,6 +11,11 @@ struct MediaConfig {
     Encoder encoder;
     std::string camera;
     std::string microphone;
+    std::string speaker{};
+    unsigned playback_device = 0;
+    bool has_output() const {
+        return input == Input::Test || !speaker.empty();
+    }
     static MediaConfig from_environment();
 };
 

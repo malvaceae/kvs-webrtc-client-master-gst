@@ -1,31 +1,16 @@
 #pragma once
+#include "calls.hpp"
 #include "config.hpp"
 
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
-#include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <thread>
-#include <vector>
 
 namespace kvs_master {
-using Clock = std::chrono::steady_clock;
-enum class Kind { Video, Audio };
-
-struct Packet {
-    Kind kind;
-    bool key;
-    std::uint64_t timestamp;
-    std::uint64_t duration;
-    std::vector<std::uint8_t> bytes;
-};
-
-using SharedPacket = std::shared_ptr<const Packet>;
-
 class Capture {
   public:
     Capture(const MediaConfig &config, Kind kind);
@@ -33,6 +18,7 @@ class Capture {
     Capture(const Capture &) = delete;
     Capture &operator=(const Capture &) = delete;
     SharedPacket read();
+    std::array<SharedPacket, max_speakers> playback(Calls &calls);
     void request_keyframe();
 
   private:
@@ -52,6 +38,8 @@ class Feed {
     SharedPacket next(std::stop_token stop);
     void reset();
     std::atomic<bool> request_key{true};
+    Caller caller;
+    bool relay = false;
 
   private:
     std::mutex mutex_;
@@ -63,6 +51,9 @@ class Feed {
 class Publisher {
   public:
     explicit Publisher(MediaConfig config);
+    Calls calls;
+    const bool supports_calls;
+    const bool synthetic;
     void attach(Feed &feed);
     void detach(Feed &feed);
     bool streaming() const {

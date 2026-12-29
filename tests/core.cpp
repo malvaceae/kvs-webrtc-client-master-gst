@@ -28,12 +28,31 @@ void config() {
     unsetenv("KVS_MASTER_INPUT");
     rejected([] { MediaConfig::from_environment(); });
     setenv("KVS_MASTER_INPUT", "mjpeg", 1);
+    unsetenv("KVS_MASTER_SPEAKER_DEVICE");
+    unsetenv("KVS_MASTER_SPEAKER_PCM");
     setenv("KVS_MASTER_ENCODER", "x264", 1);
     setenv("KVS_MASTER_VIDEO_DEVICE", "/dev/video0", 1);
     setenv("KVS_MASTER_AUDIO_DEVICE", "/dev/snd/by-id/test-mic", 1);
     rejected([] { MediaConfig::from_environment(); });
     setenv("KVS_MASTER_VIDEO_DEVICE", "/dev/v4l/by-id/test-camera", 1);
     auto cfg = MediaConfig::from_environment();
+    expect(!cfg.has_output(), "スピーカー未指定で再生が有効です");
+    setenv("KVS_MASTER_SPEAKER_PCM", "1", 1);
+    rejected([] { MediaConfig::from_environment(); });
+    setenv("KVS_MASTER_SPEAKER_DEVICE", "/dev/snd/by-id/test-speaker", 1);
+    auto audio = MediaConfig::from_environment();
+    expect(audio.has_output() && audio.playback_device == 1 && audio.speaker.ends_with("test-speaker"),
+           "独立した出力機器を設定できません");
+    for (auto *number : {"", "-1", "0,1", "2a", "4294967296"}) {
+        setenv("KVS_MASTER_SPEAKER_PCM", number, 1);
+        rejected([] { MediaConfig::from_environment(); });
+    }
+    unsetenv("KVS_MASTER_SPEAKER_PCM");
+    for (auto *device : {"default", "hw:1,0", "/dev/snd/controlC0", "/dev/snd/by-id/../controlC2"}) {
+        setenv("KVS_MASTER_SPEAKER_DEVICE", device, 1);
+        rejected([] { MediaConfig::from_environment(); });
+    }
+    unsetenv("KVS_MASTER_SPEAKER_DEVICE");
     expect(cfg.input == Input::Mjpeg && cfg.encoder == Encoder::Software, "変換設定が一致しません");
     expect(cfg.camera == "/dev/v4l/by-id/test-camera" && cfg.microphone == "/dev/snd/by-id/test-mic",
            "映像と音声の入力設定が一致しません");
@@ -45,8 +64,10 @@ void config() {
         rejected([] { MediaConfig::from_environment(); });
     }
     setenv("KVS_MASTER_INPUT", "test", 1);
+    setenv("KVS_MASTER_SPEAKER_DEVICE", "/dev/snd/by-id/test-speaker", 1);
     auto test = MediaConfig::from_environment();
-    expect(test.camera.empty() && test.microphone.empty(), "合成入力に実機が設定されています");
+    expect(test.camera.empty() && test.microphone.empty() && test.speaker.empty(),
+           "合成入力に実機が設定されています");
 }
 
 void queue() {
